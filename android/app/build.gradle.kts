@@ -44,7 +44,7 @@ dependencies {
  implementation("androidx.work:work-runtime:2.11.2")
  implementation("androidx.webkit:webkit:1.15.0")
  implementation("androidx.camera:camera-core:1.5.3")
- implementation("androidx.camera:camera-camera2:1.5.3")
+ implementation("androidx.camera:camera-camera2:1.7.0")
  implementation("androidx.camera:camera-lifecycle:1.5.3")
  implementation("androidx.camera:camera-view:1.5.3")
  implementation("androidx.camera:camera-video:1.5.3")
