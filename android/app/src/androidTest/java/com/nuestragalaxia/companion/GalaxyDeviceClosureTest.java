@@ -2536,14 +2536,19 @@ public class GalaxyDeviceClosureTest {
         int bottom = origin[1] + (int) Math.floor(geometry.getDouble("bottom") * scale);
         long deadline=SystemClock.elapsedRealtime()+15_000;
         int consecutive=0;
+        int captureAttempts=0, nullCaptures=0, readbackErrors=0, peakMatches=0;
+        int lastWidth=-1, lastHeight=-1;
         while (SystemClock.elapsedRealtime()<deadline) {
             android.graphics.Bitmap shot=null;
             try {
+                captureAttempts++;
                 shot=instrumentation.getUiAutomation().takeScreenshot();
                 int matched=0;
                 if(shot!=null){
-                    int maxX=Math.min(shot.getWidth(),right);
-                    int maxY=Math.min(shot.getHeight(),bottom);
+                    lastWidth=shot.getWidth();
+                    lastHeight=shot.getHeight();
+                    int maxX=Math.min(lastWidth,right);
+                    int maxY=Math.min(lastHeight,bottom);
                     for(int y=Math.max(0,top);y<maxY;y+=4){
                         for(int x=Math.max(0,left);x<maxX;x+=4){
                             int pixel=shot.getPixel(x,y);
@@ -2554,7 +2559,8 @@ public class GalaxyDeviceClosureTest {
                             }
                         }
                     }
-                }
+                }else nullCaptures++;
+                peakMatches=Math.max(peakMatches,matched);
                 if(matched>=20){
                     consecutive++;
                     if(consecutive>=2){
@@ -2562,7 +2568,7 @@ public class GalaxyDeviceClosureTest {
                         return;
                     }
                 }else consecutive=0;
-            } catch(RuntimeException ignored) { consecutive=0; }
+            } catch(RuntimeException ignored) { readbackErrors++; consecutive=0; }
             finally {if(shot!=null)shot.recycle();}
             // Native takeScreenshot is a full-frame GPU readback. Avoid
             // saturating a headless AVD with up to 75 reads in 15 seconds.
@@ -2570,7 +2576,10 @@ public class GalaxyDeviceClosureTest {
             SystemClock.sleep(500);
         }
         throw new AssertionError("V5 P1 screenshot rejected: real Android display has no QA home paint marker for "
-            +theme+";screenBounds:["+left+","+top+","+right+","+bottom+"]");
+            +theme+";screenBounds:["+left+","+top+","+right+","+bottom+"]"
+            +";captureAttempts="+captureAttempts+";nullCaptures="+nullCaptures
+            +";readbackErrors="+readbackErrors+";peakMatches="+peakMatches
+            +";bitmap="+lastWidth+"x"+lastHeight);
     }
 
     // WCAG contrast of computed RGB colors, calculated on Android's Java side
