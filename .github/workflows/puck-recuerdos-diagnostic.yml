@@ -52,6 +52,23 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - run: cp musica.mp3 android/app/src/main/assets/musica.mp3
       - run: gradle -p android --no-daemon testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest
+      - name: Prepare and validate diagnostic script
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/p8-recuerdos.sh" <<'P8_SCRIPT'
+          set -euo pipefail
+          if [ "$1" = isolated ]; then
+            gradle -p android --no-daemon connectedDebugAndroidTest \
+              -PQA_EDGE_URL=http://127.0.0.1:18765 \
+              -PQA_SUPABASE_PUBLISHABLE_KEY=qa_phase11 \
+              '-Pandroid.testInstrumentationRunnerArguments.phase10SoakMs=120000' \
+              '-Pandroid.testInstrumentationRunnerArguments.class=com.nuestragalaxia.companion.GalaxyDeviceClosureTest#startNavigationModalKeyboardForegroundAndRotation_areReal'
+            python3 -c 'from pathlib import Path; from xml.etree import ElementTree as E; cases=[t for f in Path("android/app/build/outputs/androidTest-results/connected").rglob("TEST-*.xml") for t in E.parse(f).iter("testcase")]; assert len(cases)==1 and cases[0].get("name")=="startNavigationModalKeyboardForegroundAndRotation_areReal" and all(cases[0].find(x) is None for x in ("failure","error","skipped"))'
+          else
+            bash scripts/p8-phase11-run-shard.sh closure-1
+          fi
+          P8_SCRIPT
+          bash -n "$RUNNER_TEMP/p8-recuerdos.sh"
       - name: Fresh API 35 emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -63,18 +80,7 @@ jobs:
           force-avd-creation: true
           pre-emulator-launch-script: bash scripts/p8-configure-native-avd.sh
           emulator-options: -no-window -gpu swiftshader -feature -Vulkan -memory 4096 -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
-          script: |
-            set -euo pipefail
-            if [ "${{ matrix.mode }}" = isolated ]; then
-              gradle -p android --no-daemon connectedDebugAndroidTest \
-                -PQA_EDGE_URL=http://127.0.0.1:18765 \
-                -PQA_SUPABASE_PUBLISHABLE_KEY=qa_phase11 \
-                '-Pandroid.testInstrumentationRunnerArguments.phase10SoakMs=120000' \
-                '-Pandroid.testInstrumentationRunnerArguments.class=com.nuestragalaxia.companion.GalaxyDeviceClosureTest#startNavigationModalKeyboardForegroundAndRotation_areReal'
-              python3 -c 'from pathlib import Path; from xml.etree import ElementTree as E; cases=[t for f in Path("android/app/build/outputs/androidTest-results/connected").rglob("TEST-*.xml") for t in E.parse(f).iter("testcase")]; assert len(cases)==1 and cases[0].get("name")=="startNavigationModalKeyboardForegroundAndRotation_areReal" and all(cases[0].find(x) is None for x in ("failure","error","skipped"))'
-            else
-              bash scripts/p8-phase11-run-shard.sh closure-1
-            fi
+          script: bash "$RUNNER_TEMP/p8-recuerdos.sh" "${{ matrix.mode }}"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
