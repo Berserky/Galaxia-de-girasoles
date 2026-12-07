@@ -2266,8 +2266,18 @@ function chatView(){
  '<div class="chat-scroll-wrap"><div id="chatMessages" class="chat-messages" tabindex="0" aria-label="Mensajes">'+chatMessagesMarkup()+'</div>'+(chatNewCount?'<button class="chat-new-button" type="button" data-action="chat-jump-present">'+ico('arrow-down')+' '+chatNewCount+' mensaje'+(chatNewCount===1?'':'s')+' nuevo'+(chatNewCount===1?'':'s')+'</button>':'')+'</div>'+
  chatComposerMarkup()+'</section>';
 }
+let chatPreferencesLoading=false;
 async function loadChatPreferences(){
- try{const result=await api('chat-preferences',{operation:'get'});chatPreferencesState=result.preferences||null;if(view==='chat')render();}catch{}
+ if(chatPreferencesLoading||chatPreferencesState)return;
+ chatPreferencesLoading=true;
+ try{
+  const preferences=(await api('chat-preferences',{operation:'get'}))?.preferences;
+  // An invalid response must not trigger render -> load -> render again.
+  // Existing UI defaults remain usable; a later independent render may retry.
+  if(!preferences||typeof preferences!=='object'||Array.isArray(preferences))return;
+  chatPreferencesState=preferences;
+  if(view==='chat')render();
+ }catch{}finally{chatPreferencesLoading=false;}
 }
 function openChatSettings(){
  const p=chatPreferencesState||{};
