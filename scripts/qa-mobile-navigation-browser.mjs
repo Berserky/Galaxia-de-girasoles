@@ -42,10 +42,20 @@ await page.addInitScript(()=>{
   capabilities:{chat:true},daily:[],locations:[],bond:{entries:[],garden:{days:1,stage:1}},
   items:[{id:'qa-memory',kind:'memory',created:'2026-12-06T08:00:00Z',data:{title:'Recuerdo ficticio'}}]
  };
+ const conversation={messages:[{
+  id:'qa-fab-message',client_id:'qa-fab-client',sender_person:'1',
+  message_type:'text',body:'Mensaje ficticio para comprobar el chat',server_seq:1,status:'DELIVERED',
+  created_at:'2026-12-06T08:00:00Z',read_at:'2026-12-06T08:01:00Z',
+  attachments:[],reactions:[]
+ }],unread:0,nextBeforeSeq:null,nextAfterSeq:null,pinnedIds:[]};
+ const payloads={
+  'mobile-state':fixture,'map-state':{places:[],locations:[],context:{}},
+  'media-list':{items:[]},'chat-state':conversation
+ };
  window.GalaxyAndroid={postMessage(message){
   const {id,method,args}=JSON.parse(message);
   const action=method==='api'?JSON.parse(args[0]).action:'';
-  const payload=action==='mobile-state'?fixture:action==='map-state'?{places:[],locations:[],context:{}}:action==='media-list'?{items:[]}:{};
+  const payload=Object.hasOwn(payloads,action)?payloads[action]:{};
   queueMicrotask(()=>window.GalaxyNative.receive(id,JSON.stringify(payload),null));
  }};
  const start=setInterval(()=>{
@@ -65,8 +75,34 @@ try{
   await page.locator(selector).waitFor();
   if(id==='memories')await page.getByRole('button',{name:/Recuerdo ficticio/}).waitFor();
  }
+ // Each chat entry starts with an independent app load. A shell alone is not a pass.
+ for(const originView of ['home','memories']){
+  await page.reload({waitUntil:'commit'});
+  await page.locator('#welcomeTitle').waitFor();
+  if(originView==='memories'){
+   await page.locator('.nav-btn[data-view="memories"]').tap();
+   await page.locator('.memories-v5-discover').waitFor();
+  }
+  const fab=page.locator('#chatFab');
+  assert.equal(await fab.getAttribute('aria-label'),'Abrir nuestro chat');
+  await fab.tap();
+  const shell=page.locator('.chat-shell');
+  await shell.waitFor();
+  await page.waitForFunction(text=>{
+   const pane=document.querySelector('.chat-shell #chatMessages');
+   if(!pane)return false;
+   const el=[...pane.querySelectorAll('.chat-bubble')].find(e=>e.textContent.includes(text));
+   if(!el)return false;
+   const msg=el.getBoundingClientRect(), viewport=pane.getBoundingClientRect();
+   const left=Math.max(msg.left,viewport.left,0), right=Math.min(msg.right,viewport.right,innerWidth);
+   const top=Math.max(msg.top,viewport.top,0), bottom=Math.min(msg.bottom,viewport.bottom,innerHeight);
+   const hit=right>left&&bottom>top?document.elementFromPoint((left+right)/2,(top+bottom)/2):null;
+   return !!hit&&el.contains(hit);
+  },'Mensaje ficticio para comprobar el chat');
+  assert.equal(await fab.isVisible(),false,originView+': floating control covers the conversation');
+ }
  assert.deepEqual(errors,[],'Uncaught JavaScript errors in packaged mobile UI');
- console.log('PASS: six real mobile UI destinations, fixture-only bridge, unavailable external provider.');
+ console.log('PASS: six mobile destinations and the floating Chat from Home and Memories, with fixture-only bridge and unavailable external provider.');
 }catch(error){
  console.error('Page errors:', errors);
  throw error;
