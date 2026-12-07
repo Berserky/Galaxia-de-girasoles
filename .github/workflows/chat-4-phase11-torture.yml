@@ -30,6 +30,11 @@ jobs:
       - run: npm test
       - run: node scripts/phase11-gate.mjs
       - run: node scripts/qa-android-mobile.mjs
+      - name: Check packaged mobile navigation in Chrome before Android
+        shell: bash
+        run: |
+          npm install --prefix "$RUNNER_TEMP/galaxia-browser-qa" --no-audit --no-fund --ignore-scripts --save-exact playwright@1.65.2
+          GALAXIA_PLAYWRIGHT_MODULE="$RUNNER_TEMP/galaxia-browser-qa/node_modules/playwright" node scripts/qa-mobile-navigation-browser.mjs
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -39,6 +44,7 @@ jobs:
 
   android-stress:
     name: Android stress matrix
+    needs: regression
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:

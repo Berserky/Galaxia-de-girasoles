@@ -90,9 +90,16 @@ public class GalaxyDeviceClosureTest {
         awaitJs("document.body.innerText.includes('NUESTRO UNIVERSO')");
         assertTrue(backend.actions().contains("mobile-state"));
 
-        for (String view : new String[]{"map","moments","ai","memories","more"}) {
-            runJs("document.querySelector('[data-view=\"" + view + "\"]')?.click()");
-            awaitJs("document.querySelector('.nav-btn.active')?.dataset.view==='" + view + "'");
+        for (String[] route : new String[][]{
+            {"map", "#journeyMapWrap"}, {"moments", "[data-p5-garden-host]"},
+            {"ai", ".ai-hub-hero"}, {"memories", ".memories-v5-discover"}, {"more", ".v5-more-hub"}
+        }) {
+            String tab = ".nav-btn[data-view=\"" + route[0] + "\"]";
+            tapWebElement(tab);
+            // A highlighted button alone does not prove the destination rendered.
+            awaitJs("document.querySelector(" + JSONObject.quote(tab)
+                + ")?.getAttribute('aria-current')==='page' && !!document.querySelector("
+                + JSONObject.quote(route[1]) + ")?.getClientRects().length");
         }
 
         runJs("document.querySelector('#chatFab')?.click()");
