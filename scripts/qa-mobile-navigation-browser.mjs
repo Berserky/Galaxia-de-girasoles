@@ -54,10 +54,16 @@ await page.addInitScript(()=>{
   'chat-preferences':{preferences:{theme:'galaxy',notification_privacy:'full',
     show_read:true,show_last_seen:true,show_typing:true}}
  };
+ // Exercise the invalid-success case without sending it to a real API.
+ const missingChatPreferences=new URLSearchParams(location.search).get('qaMissingChatPrefs')==='1';
+ let prefsRequests=0;
+ window.qaChatPreferencesRequests=()=>prefsRequests;
  window.GalaxyAndroid={postMessage(message){
   const {id,method,args}=JSON.parse(message);
   const action=method==='api'?JSON.parse(args[0]).action:'';
-  const payload=Object.hasOwn(payloads,action)?payloads[action]:{};
+  if(action==='chat-preferences')prefsRequests++;
+  const payload=missingChatPreferences&&action==='chat-preferences'?{preferences:null}:
+    Object.hasOwn(payloads,action)?payloads[action]:{};
   queueMicrotask(()=>window.GalaxyNative.receive(id,JSON.stringify(payload),null));
  }};
  const start=setInterval(()=>{
@@ -103,6 +109,26 @@ try{
   await shell.getByRole('button',{name:'Volver',exact:true}).tap();
   await page.locator('#welcomeTitle').waitFor();
  }
+ await page.goto(origin+prefix+'index.html?qaMissingChatPrefs=1',{waitUntil:'commit'});
+ await page.locator('#welcomeTitle').waitFor();
+ await page.locator('#chatFab').tap();
+ const fallback=page.locator('.chat-shell.chat-theme-galaxy');
+ await fallback.waitFor();
+ await fallback.locator('#chatMessages').getByText('Mensaje ficticio para comprobar el chat',{exact:true}).waitFor();
+ await page.waitForFunction(()=>window.qaChatPreferencesRequests()>0);
+ // Observe DOM stability across several frames, without masking the render loop with a manual retry.
+ assert.equal(await page.evaluate(()=>new Promise(resolve=>{
+  const head=document.querySelector('.chat-shell-head');
+  let frames=0;
+  const sample=()=>{
+   if(!head?.isConnected||window.qaChatPreferencesRequests()!==1)return resolve(false);
+   if(++frames===8)return resolve(true);
+   requestAnimationFrame(sample);
+  };
+  requestAnimationFrame(sample);
+ })),true,'Missing preferences must not recreate Chat or immediately request preferences again');
+ await fallback.getByRole('button',{name:'Volver',exact:true}).tap();
+ await page.locator('#welcomeTitle').waitFor();
  assert.deepEqual(errors,[],'Uncaught JavaScript errors in packaged mobile UI');
  console.log('PASS: six mobile destinations and the floating Chat from Home and Memories, with fixture-only bridge and unavailable external provider.');
 }catch(error){
