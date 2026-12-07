@@ -50,7 +50,9 @@ await page.addInitScript(()=>{
  }],unread:0,nextBeforeSeq:null,nextAfterSeq:null,pinnedIds:[]};
  const payloads={
   'mobile-state':fixture,'map-state':{places:[],locations:[],context:{}},
-  'media-list':{items:[]},'chat-state':conversation
+  'media-list':{items:[]},'chat-state':conversation,
+  'chat-preferences':{preferences:{theme:'galaxy',notification_privacy:'full',
+    show_read:true,show_last_seen:true,show_typing:true}}
  };
  window.GalaxyAndroid={postMessage(message){
   const {id,method,args}=JSON.parse(message);
@@ -75,10 +77,8 @@ try{
   await page.locator(selector).waitFor();
   if(id==='memories')await page.getByRole('button',{name:/Recuerdo ficticio/}).waitFor();
  }
- // Each chat entry starts with an independent app load. A shell alone is not a pass.
+ // Touch the real controls and verify the actual conversation, not an empty shell.
  for(const originView of ['home','memories']){
-  await page.reload({waitUntil:'commit'});
-  await page.locator('#welcomeTitle').waitFor();
   if(originView==='memories'){
    await page.locator('.nav-btn[data-view="memories"]').tap();
    await page.locator('.memories-v5-discover').waitFor();
@@ -100,6 +100,8 @@ try{
    return !!hit&&el.contains(hit);
   },'Mensaje ficticio para comprobar el chat');
   assert.equal(await fab.isVisible(),false,originView+': floating control covers the conversation');
+  await shell.getByRole('button',{name:'Volver',exact:true}).tap();
+  await page.locator('#welcomeTitle').waitFor();
  }
  assert.deepEqual(errors,[],'Uncaught JavaScript errors in packaged mobile UI');
  console.log('PASS: six mobile destinations and the floating Chat from Home and Memories, with fixture-only bridge and unavailable external provider.');
