@@ -1925,6 +1925,7 @@ function chatGalaxyCardMarkup(card,m){
  let actions='';
  if(card.type==='PLACE')actions='<button type="button" data-action="chat-card-place-map" data-id="'+attr(card.entityId)+'" data-lat="'+attr(card.latitude)+'" data-lon="'+attr(card.longitude)+'">'+ico('map')+' Ver mapa</button><button type="button" data-action="chat-card-place-go" data-id="'+attr(card.entityId)+'">'+ico('navigation')+' Ir</button><button type="button" data-action="chat-card-place-save" data-id="'+attr(card.entityId)+'">'+ico('bookmark-plus')+' Guardar</button>';
  if(card.type==='SONG')actions='<button type="button" data-action="chat-card-song-play" data-id="'+attr(card.entityId)+'">'+ico('play')+' Play</button><button type="button" data-action="chat-card-song-add" data-id="'+attr(card.entityId)+'">'+ico('list-music')+' Añadir a Nuestra Música</button>'+(card.url?'<button type="button" data-action="chat-smart-link" data-url="'+attr(card.url)+'">'+ico('external-link')+' Abrir fuente</button>':'');
+ if(card.type==='MEMORY'&&card.entityKind==='memory'&&card.entityId)actions='<button type="button" data-action="chat-card-memory-open" data-id="'+attr(card.entityId)+'">'+ico('arrow-up-right')+' Ver recuerdo</button>';
  if(card.type==='EVENT')actions='<button type="button" data-action="chat-card-event-plan" data-id="'+attr(card.entityId)+'">'+ico('calendar-plus')+' Añadir a planes</button><button type="button" data-action="chat-card-event-remind" data-id="'+attr(card.entityId)+'">'+ico('bell')+' Recordarme</button>';
  if(card.type==='STATUS'&&String(card.entityId)!==String(cloud.person))actions='<button type="button" data-action="chat-card-status-reply" data-id="'+attr(card.entityId)+'">'+ico('message-circle-reply')+' Responder</button>';
  return '<div class="chat-galaxy-card '+String(card.type||'').toLowerCase()+'">'+songCover+'<div class="chat-card-head"><span>'+ico(meta.icon)+'</span><div><p class="eyebrow">'+esc(meta.label.toUpperCase())+'</p><h3>'+esc(card.title||meta.label)+'</h3>'+body+(details?'<small>'+esc(details)+'</small>':'')+'</div></div>'+capsuleMedia+(actions?'<div class="chat-card-actions">'+actions+'</div>':'')+'</div>';
@@ -3661,6 +3662,12 @@ document.addEventListener('click',async e=>{
     showModal('Guardar lugar','<form id="placeForm" class="stack"><div class="field"><label>Nombre</label><input class="input" name="name" value="'+attr(card.title||'Lugar compartido')+'" required></div><div class="field"><label>Tipo</label><select name="kind"><option value="memory">Recuerdo</option><option value="home">Casa</option><option value="work">Trabajo</option><option value="adventure">Aventura</option></select></div><div class="field"><label>Nota</label><textarea name="note">'+esc(card.note||'')+'</textarea></div><input type="hidden" name="latitude" value="'+attr(card.latitude)+'"><input type="hidden" name="longitude" value="'+attr(card.longitude)+'"><button class="btn" type="submit">Guardar lugar</button></form>','place');return;
    }
    if(a==='chat-card-song-play'){rebuildMusicQueue();const index=musicQueue.findIndex(x=>String(x.id)===String(btn.dataset.id));if(index>=0)playMusicAt(index);else toast('Esta canción ya no está disponible en Nuestra Música.');return;}
+   if(a==='chat-card-memory-open'){
+    const id=String(btn.dataset.id||''),original=(cloud?.items||[]).find(item=>item.kind==='memory'&&String(item.id)===id);
+    if(!original||original.data?.locked===true){toast('Este recuerdo ya no está disponible.');return;}
+    memoryFilters={query:'',category:'',month:''};
+    await openUniversalSearchResult({dataset:{type:'item',id}});return;
+   }
    if(a==='chat-card-song-add'){const song=(cloud?.items||[]).find(x=>x.kind==='song'&&String(x.id)===String(btn.dataset.id));if(song){toast('Esta canción ya está en Nuestra Música.');return;}toast('La canción ya no está disponible para añadir.');return;}
    if(a==='chat-card-status-reply'){
     const m=(chatState?.messages||[]).find(x=>x.card?.type==='STATUS'&&String(x.card.entityId)===String(btn.dataset.id));if(!m)return;
