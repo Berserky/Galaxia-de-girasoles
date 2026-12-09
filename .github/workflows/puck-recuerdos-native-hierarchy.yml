@@ -1,0 +1,258 @@
+name: Recuerdos Android heading hierarchy
+on:
+  push:
+    branches: ['puck/galaxia-recuerdos-native-hierarchy-20261209']
+    paths: ['.github/workflows/puck-recuerdos-native-hierarchy.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      QA_EDGE_URL: http://127.0.0.1:18765
+      QA_SUPABASE_PUBLISHABLE_KEY: qa_phase11
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: 5a1b07089895bd1c538e01c48b7c52cde33a0cd7
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = 5a1b07089895bd1c538e01c48b7c52cde33a0cd7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Packaged assets preflight before Android
+        run: |
+          node scripts/qa-android-mobile.mjs
+          npm install --prefix "$RUNNER_TEMP/galaxia-browser-qa" --no-audit --no-fund --ignore-scripts --save-exact playwright@1.65.2
+          GALAXIA_PLAYWRIGHT_MODULE="$RUNNER_TEMP/galaxia-browser-qa/node_modules/playwright" node scripts/qa-mobile-navigation-browser.mjs
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.4.1'
+      - name: Prepare Android SDK
+        run: |
+          SDK_ROOT=/usr/local/lib/android/sdk
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | head -1)
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          # Preserve strict SDK gate, retry truncated emulator ZIP downloads.
+          sdk_ok=0
+          for attempt in 1 2 3; do
+            if "$SDKMANAGER" "platforms;android-35" "platforms;android-36" "build-tools;36.0.0" "platform-tools" "emulator"; then
+              sdk_ok=1
+              break
+            fi
+            echo "::warning::Android SDK package download failed (attempt $attempt/3)"
+            sleep $((attempt * 10))
+          done
+          test "$sdk_ok" -eq 1
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Add diagnostic to instrumentation only
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          test = Path("android/app/src/androidTest/java/com/nuestragalaxia/companion/GalaxyDeviceClosureTest.java")
+          s = test.read_text()
+          marker = '    @Test public void startNavigationModalKeyboardForegroundAndRotation_areReal()'
+          assert s.count(marker) == 1
+          method = r'''
+              private boolean qaVisibleHeading(String stage, String label) {
+                  android.app.UiAutomation automation = instrumentation.getUiAutomation();
+                  android.view.accessibility.AccessibilityNodeInfo root = automation.getRootInActiveWindow();
+                  if (root == null) {
+                      System.out.println("GALAXY_RECUERDOS_NATIVE AX stage=" + stage + " no_active_root");
+                      return false;
+                  }
+                  java.util.ArrayDeque<android.view.accessibility.AccessibilityNodeInfo> queue =
+                      new java.util.ArrayDeque<>();
+                  queue.add(root);
+                  int count = 0, webViews = 0, headings = 0;
+                  boolean expected = false;
+                  while (!queue.isEmpty() && count < 400) {
+                      android.view.accessibility.AccessibilityNodeInfo node = queue.removeFirst();
+                      count++;
+                      String cls = String.valueOf(node.getClassName());
+                      boolean heading = node.isHeading();
+                      if (cls.contains("WebView")) webViews++;
+                      if (heading) headings++;
+                      String t = String.valueOf(node.getText()).replaceAll("\\s+", " ").trim();
+                      String d = String.valueOf(node.getContentDescription()).replaceAll("\\s+", " ").trim();
+                      // Report only these synthetic/static labels; never dump arbitrary text.
+                      for (String key : new String[]{"Nuestros recuerdos", "Todo lo que nos hace nosotros", "Nuestro universo", "Nuestra Galaxia"}) {
+                          boolean text = key.equalsIgnoreCase(t), desc = key.equalsIgnoreCase(d);
+                          if (!text && !desc) continue;
+                          android.graphics.Rect bounds = new android.graphics.Rect();
+                          node.getBoundsInScreen(bounds);
+                          boolean visible = node.isVisibleToUser() && !bounds.isEmpty();
+                          System.out.println("GALAXY_RECUERDOS_NATIVE AX stage=" + stage + " label=" + key
+                              + " text=" + text + " desc=" + desc + " class=" + cls + " heading=" + heading
+                              + " visible=" + visible + " bounds=" + bounds.toShortString() + " axFocus=" + node.isAccessibilityFocused());
+                          if (label.equals(key) && visible && heading) expected = true;
+                      }
+                      for (int c = 0; c < node.getChildCount() && queue.size() + count < 400; c++) {
+                          android.view.accessibility.AccessibilityNodeInfo child = node.getChild(c);
+                          if (child != null) queue.addLast(child);
+                      }
+                  }
+                  System.out.println("GALAXY_RECUERDOS_NATIVE AX stage=" + stage + " nodes=" + count
+                      + " webviews=" + webViews + " headings=" + headings + " expected_visible_heading=" + expected);
+                  return expected;
+              }
+
+              @Test public void homeToRecuerdos_singleAndroidTap_observedIndependently() throws Exception {
+                  launch();
+                  awaitJs("view==='home' && document.body.innerText.includes('NUESTRO UNIVERSO')"
+                      + " && (cloud?.items||[]).some(i=>i.kind==='memory'&&i.data?.title==='Primer QA')");
+                  assertTrue("QA fixture must be loaded before navigation", backend.actions().contains("mobile-state"));
+                  qaVisibleHeading("home", "Nuestro universo");
+                  AtomicReference<int[]> frame = new AtomicReference<>();
+                  scenario.onActivity(activity -> {
+                      WebView web = activity.findViewById(R.id.webView);
+                      int[] origin = new int[2];
+                      web.getLocationOnScreen(origin);
+                      frame.set(new int[]{origin[0], origin[1], web.getWidth(), web.getHeight()});
+                  });
+                  JSONObject target = new JSONObject(js("JSON.stringify((()=>{"
+                      + "const e=document.querySelector('.nav-btn[data-view=memories]');"
+                      + "const r=e?.getBoundingClientRect(), x=r?(r.left+r.right)/2:0, y=r?(r.top+r.bottom)/2:0;"
+                      + "return {x,y,width:innerWidth,hit:!!e&&e.contains(document.elementFromPoint(x,y))};})())"));
+                  int[] f = frame.get();
+                  assertNotNull("Android viewport not measured", f);
+                  assertTrue("Unobscured Recuerdos hit target required: " + target,
+                      f[2] > 0 && f[3] > 0 && target.getDouble("width") > 0 && target.getBoolean("hit"));
+                  double scale = f[2] / target.getDouble("width");
+                  int x = f[0] + (int)Math.round(target.getDouble("x") * scale);
+                  int y = f[1] + (int)Math.round(target.getDouble("y") * scale);
+                  assertTrue("Android touch outside WebView", x >= f[0] && x < f[0]+f[2] && y >= f[1] && y < f[1]+f[3]);
+
+                  // Log the event timestamp from Android, not the shell command wall time.
+                  java.util.concurrent.atomic.AtomicLong nativeDown = new java.util.concurrent.atomic.AtomicLong(-1);
+                  java.util.concurrent.atomic.AtomicLong nativeUp = new java.util.concurrent.atomic.AtomicLong(-1);
+                  scenario.onActivity(activity -> {
+                      WebView web = activity.findViewById(R.id.webView);
+                      web.setOnTouchListener((v, event) -> {
+                          if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) nativeDown.set(event.getEventTime());
+                          if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP) nativeUp.set(event.getEventTime());
+                          return false;
+                      });
+                  });
+                  // This observer neither handles nor cancels the gesture.
+                  assertEquals("true", js("(()=>{window.__qaRecuerdosInput=[];const nodes=new WeakMap();let next=0;"
+                      + "for(const type of ['pointerdown','pointerup','pointercancel','click','contextmenu'])"
+                      + "document.addEventListener(type,e=>{if(window.__qaRecuerdosInput.length>=12)return;"
+                      + "const b=e.target?.closest?.('.nav-btn');if(b&&!nodes.has(b))nodes.set(b,++next);"
+                      + "const r=[type,e.isTrusted,b?.dataset?.view||'',b?nodes.get(b):0,"
+                      + "Math.round(e.timeStamp),Math.round(e.clientX||0),Math.round(e.clientY||0),e.defaultPrevented];"
+                      + "window.__qaRecuerdosInput.push(r);setTimeout(()=>r[7]=e.defaultPrevented,0);},true);return true;})()"));
+                  System.out.println("GALAXY_RECUERDOS_NATIVE image_fingerprint=" + android.os.Build.FINGERPRINT);
+                  System.out.println("GALAXY_RECUERDOS_NATIVE talkback_package_present="
+                      + shell("pm list packages com.google.android.marvin.talkback").contains("com.google.android.marvin.talkback"));
+                  long started = SystemClock.elapsedRealtime();
+                  String tapOutput = shell("input touchscreen tap " + x + " " + y);
+                  long injectionMs = SystemClock.elapsedRealtime() - started;
+                  assertTrue("Android shell tap reported an error: " + tapOutput, tapOutput.isBlank());
+                  // Schedule a separate post-touch JS probe immediately. Never depend on it to obtain the screenshot.
+                  // A true result means the route AND fixture exist; it does not prove that either is on screen.
+                  AtomicReference<String> scriptResult = new AtomicReference<>();
+                  java.util.concurrent.atomic.AtomicLong firstCallback = new java.util.concurrent.atomic.AtomicLong(-1);
+                  java.util.concurrent.atomic.AtomicLong readyAt = new java.util.concurrent.atomic.AtomicLong(-1);
+                  scenario.onActivity(activity -> {
+                      WebView web = activity.findViewById(R.id.webView);
+                      web.post(new Runnable() {
+                          @Override public void run() {
+                              if (SystemClock.elapsedRealtime() - started >= 5_000) return;
+                              web.evaluateJavascript("[view==='memories' && [...document.querySelectorAll('.memories-v5-recent-card')]"
+                                  + ".some(e=>e.textContent.includes('Primer QA')), view,"
+                                  + "document.querySelector('.nav-btn[aria-current=page]')?.dataset?.view||'',"
+                                  + "window.__qaRecuerdosInput||[]]", value -> {
+                                      long now = SystemClock.elapsedRealtime() - started;
+                                      firstCallback.compareAndSet(-1, now);
+                                      scriptResult.set(value);
+                                      if (value != null && value.startsWith("[true,")) readyAt.set(now);
+                                      else if (now < 4_900) web.postDelayed(this, 100);
+                                  });
+                          }
+                      });
+                  });
+                  long remaining = 5_000 - (SystemClock.elapsedRealtime() - started);
+                  if (remaining > 0) SystemClock.sleep(remaining);
+
+                  // Persist outside the app so Gradle test cleanup cannot remove the fixture screenshot.
+                  shell("screencap -p /data/local/tmp/qa-recuerdos-after.png");
+                  boolean discoverVisible = qaVisibleHeading("memories", "Nuestros recuerdos");
+                  long elapsed = readyAt.get();
+                  String outcome = "heading=" + discoverVisible
+                      + " callback=" + scriptResult.get() + " first_callback_ms=" + firstCallback.get()
+                      + " fixture_ready_ms=" + elapsed + " shell_call_ms=" + injectionMs
+                      + " native_down_ms=" + nativeDown.get() + " native_up_ms=" + nativeUp.get()
+                      + " native_contact_ms=" + (nativeDown.get() >= 0 && nativeUp.get() >= nativeDown.get()
+                          ? nativeUp.get() - nativeDown.get() : -1)
+                    + " screen_xy=" + x + "," + y + " target_css=" + target;
+                  System.out.println("GALAXY_RECUERDOS_NATIVE " + outcome);
+                  assertTrue("Android did not deliver both MotionEvents to WebView: " + outcome,
+                      nativeDown.get() >= 0 && nativeUp.get() >= nativeDown.get());
+                  assertTrue("The native accessibility tree did not expose the visible Recuerdos heading: " + outcome,
+                      discoverVisible);
+                  assertTrue("WebView route/fixture callback did not confirm within the original 5 s: " + outcome,
+                      elapsed >= 0 && elapsed <= 5_000);
+              }
+          '''
+          test.write_text(s.replace(marker, method + '\n' + marker))
+          PY
+          git diff --check
+          test "$(git diff --name-only)" = "android/app/src/androidTest/java/com/nuestragalaxia/companion/GalaxyDeviceClosureTest.java"
+      - run: cp musica.mp3 android/app/src/main/assets/musica.mp3
+      - run: gradle -p android --no-daemon assembleDebug assembleDebugAndroidTest -PQA_EDGE_URL="$QA_EDGE_URL" -PQA_SUPABASE_PUBLISHABLE_KEY="$QA_SUPABASE_PUBLISHABLE_KEY"
+      - name: Record exact AndroidX test input dependency
+        run: gradle -p android --no-daemon :app:dependencyInsight --configuration debugAndroidTestRuntimeClasspath --dependency androidx.test.uiautomator -PQA_EDGE_URL="$QA_EDGE_URL" -PQA_SUPABASE_PUBLISHABLE_KEY="$QA_SUPABASE_PUBLISHABLE_KEY"
+      - name: Prepare and validate focused launcher
+        run: |
+          cat > "$RUNNER_TEMP/qa-recuerdos-single-touch.sh" <<'BASH'
+          set -euo pipefail
+          status=0
+          gradle -p android --no-daemon connectedDebugAndroidTest \
+            -PQA_EDGE_URL="$QA_EDGE_URL" \
+            -PQA_SUPABASE_PUBLISHABLE_KEY="$QA_SUPABASE_PUBLISHABLE_KEY" \
+            '-Pandroid.testInstrumentationRunnerArguments.class=com.nuestragalaxia.companion.GalaxyDeviceClosureTest#homeToRecuerdos_singleAndroidTap_observedIndependently' || status=$?
+          mkdir -p "$RUNNER_TEMP/qa-recuerdos-evidence"
+          if adb pull /data/local/tmp/qa-recuerdos-after.png "$RUNNER_TEMP/qa-recuerdos-evidence/after.png"; then
+            if ! file "$RUNNER_TEMP/qa-recuerdos-evidence/after.png" | grep -q 'PNG image data'; then
+              rm -f "$RUNNER_TEMP/qa-recuerdos-evidence/after.png"
+            fi
+          fi
+          adb logcat -d -s TestRunner System.out | grep -E 'GALAXY_RECUERDOS_NATIVE|homeToRecuerdos_singleAndroidTap_observedIndependently' > "$RUNNER_TEMP/qa-recuerdos-evidence/instrumentation.log" || true
+          cat "$RUNNER_TEMP/qa-recuerdos-evidence/instrumentation.log"
+          test "$status" -eq 0
+          test -s "$RUNNER_TEMP/qa-recuerdos-evidence/after.png"
+          python3 -c 'from pathlib import Path; from xml.etree import ElementTree as E; cases=[t for f in Path("android/app/build/outputs/androidTest-results/connected").rglob("TEST-*.xml") for t in E.parse(f).iter("testcase")]; assert len(cases)==1 and cases[0].get("name")=="homeToRecuerdos_singleAndroidTap_observedIndependently" and all(cases[0].find(x) is None for x in ("failure","error","skipped"))'
+          BASH
+          bash -n "$RUNNER_TEMP/qa-recuerdos-single-touch.sh"
+      - name: Fresh API 35 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          disable-animations: true
+          force-avd-creation: true
+          pre-emulator-launch-script: bash scripts/p8-configure-native-avd.sh
+          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -memory 4096 -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: bash "$RUNNER_TEMP/qa-recuerdos-single-touch.sh"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: recuerdos-single-touch-fixture-only
+          path: |
+            android/app/build/outputs/androidTest-results/connected/**/TEST-*.xml
+            ${{ runner.temp }}/qa-recuerdos-evidence/
+          retention-days: 7
