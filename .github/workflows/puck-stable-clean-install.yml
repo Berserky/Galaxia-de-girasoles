@@ -1,0 +1,76 @@
+name: Stable APK clean install (QA only)
+
+on:
+  push:
+    branches: [puck/galaxia-stable-clean-install-20261211]
+    paths: [.github/workflows/puck-stable-clean-install.yml]
+
+permissions: {}
+
+jobs:
+  clean-install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Validate public delivery against the pinned build
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/install-evidence"
+          cd "$RUNNER_TEMP/install-evidence"
+          root='https://github.com/Berserky/Galaxia-de-girasoles/releases/download/android-stable'
+          sha='072577086f2896ed78e0925cda2b5416bae6262abaa71ade89aca9772dada2b4'
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 60 -o update.json "$root/update.json"
+          jq -e --arg url "$root/NuestraGalaxia.apk" --arg sha "$sha" '.apkUrl == $url and .sha256 == $sha and .versionCode == 39 and .versionName == "4.1.2"' update.json >/dev/null
+          curl -fsSL --proto '=https' --proto-redir '=https' --max-time 120 -o "$RUNNER_TEMP/stable.apk" -w 'http=%{http_code} bytes=%{size_download}\n' "$root/NuestraGalaxia.apk" | tee delivery.txt
+          printf '%s  %s\n' "$sha" "$RUNNER_TEMP/stable.apk" | sha256sum --check | tee checksum.txt
+          unzip -tq "$RUNNER_TEMP/stable.apk" | tee archive.txt
+      - name: Prepare clean-install assertions
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/clean-install.sh" <<'BASH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$RUNNER_TEMP/install-evidence"
+          pkg=com.nuestragalaxia.companion
+
+          # Require a clean emulator, never uninstall or upgrade.
+          adb shell pm list packages "$pkg" | tr -d '\r' > packages-before.txt
+          [[ ! -s packages-before.txt ]]
+
+          # Verify the artifact's Android signature; leave the application unopened.
+          signer="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          test -x "$signer"
+          "$signer" verify --verbose --print-certs "$RUNNER_TEMP/stable.apk" | tee apk-signature.txt
+          adb install "$RUNNER_TEMP/stable.apk" | tr -d '\r' | tee install.txt
+          grep -Fxq Success install.txt
+          adb shell pm path "$pkg" | tr -d '\r' | tee package-path.txt
+          grep -Exq 'package:.+\.apk' package-path.txt
+          adb shell dumpsys package "$pkg" | tr -d '\r' > package.txt
+          grep -Eq '^[[:space:]]+versionCode=39([[:space:]]|$)' package.txt
+          grep -Eq '^[[:space:]]+versionName=4\.1\.2[[:space:]]*$' package.txt
+          printf '%s\n' 'PASS: absent before; stable 4.1.2 (39) installed without replacement; application not launched' | tee result.txt
+          BASH
+          bash -n "$RUNNER_TEMP/clean-install.sh"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm || true
+      - name: Install without user data on a fresh Android 15 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: bash "$RUNNER_TEMP/clean-install.sh"
+      - name: Save clean-install receipts only
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: stable-clean-install-evidence
+          path: ${{ runner.temp }}/install-evidence/
+          retention-days: 7
