@@ -85,6 +85,194 @@ public class GalaxyDeviceClosureTest {
         try { new DeviceStore(context).clear(); } catch (Exception ignored) {}
     }
 
+    private boolean qaVisibleHeading(String stage, String label) {
+        android.app.UiAutomation automation = instrumentation.getUiAutomation();
+        android.view.accessibility.AccessibilityNodeInfo root = automation.getRootInActiveWindow();
+        if (root == null) {
+            System.out.println("GALAXY_RECUERDOS_NATIVE AX stage=" + stage + " no_active_root");
+            return false;
+        }
+        java.util.ArrayDeque<android.view.accessibility.AccessibilityNodeInfo> queue =
+            new java.util.ArrayDeque<>();
+        queue.add(root);
+        int count = 0, webViews = 0, headings = 0;
+        boolean expected = false;
+        while (!queue.isEmpty() && count < 400) {
+            android.view.accessibility.AccessibilityNodeInfo node = queue.removeFirst();
+            count++;
+            String cls = String.valueOf(node.getClassName());
+            boolean heading = android.os.Build.VERSION.SDK_INT >= 28 && node.isHeading();
+            if (cls.contains("WebView")) webViews++;
+            if (heading) headings++;
+            String t = String.valueOf(node.getText()).replaceAll("\\s+", " ").trim();
+            String d = String.valueOf(node.getContentDescription()).replaceAll("\\s+", " ").trim();
+            // Report only these synthetic/static labels; never dump arbitrary text.
+            for (String key : new String[]{"Nuestros recuerdos", "Todo lo que nos hace nosotros", "Nuestro universo", "Nuestra Galaxia"}) {
+                boolean text = key.equalsIgnoreCase(t), desc = key.equalsIgnoreCase(d);
+                if (!text && !desc) continue;
+                android.graphics.Rect bounds = new android.graphics.Rect();
+                node.getBoundsInScreen(bounds);
+                boolean visible = node.isVisibleToUser() && !bounds.isEmpty();
+                System.out.println("GALAXY_RECUERDOS_NATIVE AX stage=" + stage + " label=" + key
+                    + " text=" + text + " desc=" + desc + " class=" + cls + " heading=" + heading
+                    + " visible=" + visible + " bounds=" + bounds.toShortString() + " axFocus=" + node.isAccessibilityFocused());
+                String chromeRole = String.valueOf(node.getExtras().getCharSequence("AccessibilityNodeInfo.chromeRole"));
+                String roleDescription = String.valueOf(node.getExtras().getCharSequence("AccessibilityNodeInfo.roleDescription"));
+                System.out.println("GALAXY_RECUERDOS_NATIVE AX role stage=" + stage + " label=" + key
+                + " chromeRole=" + chromeRole + " roleDescription=" + roleDescription);
+                // isHeading is native; Chromium WebView also exports a machine-readable role.
+                // Neither assertion is a TalkBack speech or gesture test.
+                if (label.equals(key) && visible && (heading || "heading".equalsIgnoreCase(chromeRole))) expected = true;
+            }
+            for (int c = 0; c < node.getChildCount() && queue.size() + count < 400; c++) {
+                android.view.accessibility.AccessibilityNodeInfo child = node.getChild(c);
+                if (child != null) queue.addLast(child);
+            }
+        }
+        System.out.println("GALAXY_RECUERDOS_NATIVE AX stage=" + stage + " nodes=" + count
+            + " webviews=" + webViews + " headings=" + headings + " expected_visible_heading=" + expected);
+        return expected;
+    }
+
+    @Test public void chatMemory_opensExistingOriginalOnAndroid() throws Exception {
+        assertEquals("This test requires the synthetic loopback backend", "http://127.0.0.1:18765", BuildConfig.EDGE_URL);
+        backend.setQaOriginalMemoryReference(true);
+        launchChat();
+        final String memoryId = QaHttpServer.QA_ORIGINAL_MEMORY_ID;
+        final String button = ".chat-galaxy-card.memory [data-action=chat-card-memory-open]";
+        final String locate = "document.querySelector(" + JSONObject.quote(button) + ")";
+        awaitJs("!!" + locate);
+        runJs(locate + ".scrollIntoView({block:'center',behavior:'instant'})");
+        JSONObject target = new JSONObject(js("JSON.stringify((()=>{const e=" + locate
+            + ",r=e.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2;"
+            + "return {x,y,w:innerWidth,hit:e.contains(document.elementFromPoint(x,y))};})())"));
+        assertTrue("Chat memory action must not be covered", target.getBoolean("hit"));
+        AtomicReference<int[]> frame = new AtomicReference<>();
+        scenario.onActivity(activity -> {
+            WebView web = activity.findViewById(R.id.webView);
+            int[] xy = new int[2];
+            web.getLocationOnScreen(xy);
+            frame.set(new int[]{xy[0],xy[1],web.getWidth(),web.getHeight()});
+        });
+        int[] f = frame.get();
+        assertNotNull("WebView bounds are required", f);
+        double scale = f[2] / target.getDouble("w");
+        int x = f[0] + (int)Math.round(target.getDouble("x") * scale);
+        int y = f[1] + (int)Math.round(target.getDouble("y") * scale);
+        assertTrue("Chat touch outside WebView", x >= f[0] && x < f[0]+f[2] && y >= f[1] && y < f[1]+f[3]);
+        assertTrue("Android touch failed", shell("input touchscreen tap "+x+" "+y).isBlank());
+        awaitJs("view==='memories' && !!document.querySelector('[data-item-id=\""+memoryId+"\"]')"
+            + " && document.querySelector('[data-item-id=\""+memoryId+"\"]').innerText.includes('Un recuerdo de integración')");
+        awaitJs("!!document.querySelector('[data-item-id=\""+memoryId+"\"].search-hit')");
+        assertEquals("Opening a reference must not send again",0,backend.sentCount());
+        assertFalse("Opening a reference must not save a copy",backend.actions().contains("item-save"));
+        assertFalse("Opening a reference must not delete the original",backend.actions().contains("item-delete"));
+        shell("screencap -p /data/local/tmp/qa-chat-original-after.png");
+        System.out.println("GALAXY_CHAT_ORIGINAL_ANDROID visible_destination_pass=true");
+    }
+
+    @Test public void homeToRecuerdos_singleAndroidTap_observedIndependently() throws Exception {
+        assertEquals("This test requires the synthetic loopback backend", "http://127.0.0.1:18765", BuildConfig.EDGE_URL);
+        launch();
+        awaitJs("view==='home' && document.body.innerText.includes('NUESTRO UNIVERSO')"
+            + " && (cloud?.items||[]).some(i=>i.kind==='memory'&&i.data?.title==='Primer QA')");
+        assertTrue("QA fixture must be loaded before navigation", backend.actions().contains("mobile-state"));
+        qaVisibleHeading("home", "Nuestro universo");
+        AtomicReference<int[]> frame = new AtomicReference<>();
+        scenario.onActivity(activity -> {
+            WebView web = activity.findViewById(R.id.webView);
+            int[] origin = new int[2];
+            web.getLocationOnScreen(origin);
+            frame.set(new int[]{origin[0], origin[1], web.getWidth(), web.getHeight()});
+        });
+        JSONObject target = new JSONObject(js("JSON.stringify((()=>{"
+            + "const e=document.querySelector('.nav-btn[data-view=memories]');"
+            + "const r=e?.getBoundingClientRect(), x=r?(r.left+r.right)/2:0, y=r?(r.top+r.bottom)/2:0;"
+            + "return {x,y,width:innerWidth,hit:!!e&&e.contains(document.elementFromPoint(x,y))};})())"));
+        int[] f = frame.get();
+        assertNotNull("Android viewport not measured", f);
+        assertTrue("Unobscured Recuerdos hit target required: " + target,
+            f[2] > 0 && f[3] > 0 && target.getDouble("width") > 0 && target.getBoolean("hit"));
+        double scale = f[2] / target.getDouble("width");
+        int x = f[0] + (int)Math.round(target.getDouble("x") * scale);
+        int y = f[1] + (int)Math.round(target.getDouble("y") * scale);
+        assertTrue("Android touch outside WebView", x >= f[0] && x < f[0]+f[2] && y >= f[1] && y < f[1]+f[3]);
+
+        // Log the event timestamp from Android, not the shell command wall time.
+        java.util.concurrent.atomic.AtomicLong nativeDown = new java.util.concurrent.atomic.AtomicLong(-1);
+        java.util.concurrent.atomic.AtomicLong nativeUp = new java.util.concurrent.atomic.AtomicLong(-1);
+        scenario.onActivity(activity -> {
+            WebView web = activity.findViewById(R.id.webView);
+            web.setOnTouchListener((v, event) -> {
+                if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) nativeDown.set(event.getEventTime());
+                if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP) nativeUp.set(event.getEventTime());
+                return false;
+            });
+        });
+        // This observer neither handles nor cancels the gesture.
+        assertEquals("true", js("(()=>{window.__qaRecuerdosInput=[];const nodes=new WeakMap();let next=0;"
+            + "for(const type of ['pointerdown','pointerup','pointercancel','click','contextmenu'])"
+            + "document.addEventListener(type,e=>{if(window.__qaRecuerdosInput.length>=12)return;"
+            + "const b=e.target?.closest?.('.nav-btn');if(b&&!nodes.has(b))nodes.set(b,++next);"
+            + "const r=[type,e.isTrusted,b?.dataset?.view||'',b?nodes.get(b):0,"
+            + "Math.round(e.timeStamp),Math.round(e.clientX||0),Math.round(e.clientY||0),e.defaultPrevented];"
+            + "window.__qaRecuerdosInput.push(r);setTimeout(()=>r[7]=e.defaultPrevented,0);},true);return true;})()"));
+        android.content.pm.PackageInfo packageInfo = WebView.getCurrentWebViewPackage();
+        System.out.println("GALAXY_RECUERDOS_NATIVE webview="
+            + (packageInfo == null ? "unknown" : packageInfo.packageName + "@" + packageInfo.versionName));
+        System.out.println("GALAXY_RECUERDOS_NATIVE image_fingerprint=" + android.os.Build.FINGERPRINT);
+        System.out.println("GALAXY_RECUERDOS_NATIVE talkback_package_present="
+            + shell("pm list packages com.google.android.marvin.talkback").contains("com.google.android.marvin.talkback"));
+        long started = SystemClock.elapsedRealtime();
+        String tapOutput = shell("input touchscreen tap " + x + " " + y);
+        long injectionMs = SystemClock.elapsedRealtime() - started;
+        assertTrue("Android shell tap reported an error: " + tapOutput, tapOutput.isBlank());
+        // Schedule a separate post-touch JS probe immediately. Never depend on it to obtain the screenshot.
+        // A true result means the route AND fixture exist; it does not prove that either is on screen.
+        AtomicReference<String> scriptResult = new AtomicReference<>();
+        java.util.concurrent.atomic.AtomicLong firstCallback = new java.util.concurrent.atomic.AtomicLong(-1);
+        java.util.concurrent.atomic.AtomicLong readyAt = new java.util.concurrent.atomic.AtomicLong(-1);
+        scenario.onActivity(activity -> {
+            WebView web = activity.findViewById(R.id.webView);
+            web.post(new Runnable() {
+                @Override public void run() {
+                    if (SystemClock.elapsedRealtime() - started >= 5_000) return;
+                    web.evaluateJavascript("[view==='memories' && [...document.querySelectorAll('.memories-v5-recent-card')]"
+                        + ".some(e=>e.textContent.includes('Primer QA')), view,"
+                        + "document.querySelector('.nav-btn[aria-current=page]')?.dataset?.view||'',"
+                        + "window.__qaRecuerdosInput||[]]", value -> {
+                            long now = SystemClock.elapsedRealtime() - started;
+                            firstCallback.compareAndSet(-1, now);
+                            scriptResult.set(value);
+                            if (value != null && value.startsWith("[true,")) readyAt.set(now);
+                            else if (now < 4_900) web.postDelayed(this, 100);
+                        });
+                }
+            });
+        });
+        long remaining = 5_000 - (SystemClock.elapsedRealtime() - started);
+        if (remaining > 0) SystemClock.sleep(remaining);
+
+        // Persist outside the app so Gradle test cleanup cannot remove the fixture screenshot.
+        shell("screencap -p /data/local/tmp/qa-recuerdos-after.png");
+        boolean discoverVisible = qaVisibleHeading("memories", "Nuestros recuerdos");
+        long elapsed = readyAt.get();
+        String outcome = "heading=" + discoverVisible
+            + " callback=" + scriptResult.get() + " first_callback_ms=" + firstCallback.get()
+            + " fixture_ready_ms=" + elapsed + " shell_call_ms=" + injectionMs
+            + " native_down_ms=" + nativeDown.get() + " native_up_ms=" + nativeUp.get()
+            + " native_contact_ms=" + (nativeDown.get() >= 0 && nativeUp.get() >= nativeDown.get()
+                ? nativeUp.get() - nativeDown.get() : -1)
+          + " screen_xy=" + x + "," + y + " target_css=" + target;
+        System.out.println("GALAXY_RECUERDOS_NATIVE " + outcome);
+        assertTrue("Android did not deliver both MotionEvents to WebView: " + outcome,
+            nativeDown.get() >= 0 && nativeUp.get() >= nativeDown.get());
+        assertTrue("The native accessibility tree did not expose the visible Recuerdos heading: " + outcome,
+            discoverVisible);
+        assertTrue("WebView route/fixture callback did not confirm within the original 5 s: " + outcome,
+            elapsed >= 0 && elapsed <= 5_000);
+    }
+
     @Test public void startNavigationModalKeyboardForegroundAndRotation_areReal() throws Exception {
         launch();
         awaitJs("document.body.innerText.includes('NUESTRO UNIVERSO')");
