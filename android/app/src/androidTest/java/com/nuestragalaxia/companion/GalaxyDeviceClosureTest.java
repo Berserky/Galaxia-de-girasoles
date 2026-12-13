@@ -139,36 +139,83 @@ public class GalaxyDeviceClosureTest {
         backend.setQaOriginalMemoryReference(true);
         launchChat();
         final String memoryId = QaHttpServer.QA_ORIGINAL_MEMORY_ID;
-        final String button = ".chat-galaxy-card.memory [data-action=chat-card-memory-open]";
-        final String locate = "document.querySelector(" + JSONObject.quote(button) + ")";
-        awaitJs("!!" + locate);
-        runJs(locate + ".scrollIntoView({block:'center',behavior:'instant'})");
-        JSONObject target = new JSONObject(js("JSON.stringify((()=>{const e=" + locate
-            + ",r=e.getBoundingClientRect(),x=(r.left+r.right)/2,y=(r.top+r.bottom)/2;"
-            + "return {x,y,w:innerWidth,hit:e.contains(document.elementFromPoint(x,y))};})())"));
-        assertTrue("Chat memory action must not be covered", target.getBoolean("hit"));
+        final String selector = ".chat-galaxy-card.memory [data-action=chat-card-memory-open][data-id='" + memoryId + "']";
+        final String locate = "document.querySelector(" + JSONObject.quote(selector) + ")";
+        awaitJs("!!" + locate + " && (cloud?.items||[]).some(i=>i.kind==='memory' && i.id==="
+            + JSONObject.quote(memoryId) + " && i.data?.locked!==true)");
         AtomicReference<int[]> frame = new AtomicReference<>();
+        java.util.concurrent.atomic.AtomicInteger nativeDown = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger nativeUp = new java.util.concurrent.atomic.AtomicInteger();
         scenario.onActivity(activity -> {
             WebView web = activity.findViewById(R.id.webView);
-            int[] xy = new int[2];
-            web.getLocationOnScreen(xy);
-            frame.set(new int[]{xy[0],xy[1],web.getWidth(),web.getHeight()});
+            web.setOnTouchListener((v, event) -> {
+                if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) nativeDown.incrementAndGet();
+                if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP) nativeUp.incrementAndGet();
+                return false;
+            });
         });
-        int[] f = frame.get();
-        assertNotNull("WebView bounds are required", f);
-        double scale = f[2] / target.getDouble("w");
-        int x = f[0] + (int)Math.round(target.getDouble("x") * scale);
-        int y = f[1] + (int)Math.round(target.getDouble("y") * scale);
-        assertTrue("Chat touch outside WebView", x >= f[0] && x < f[0]+f[2] && y >= f[1] && y < f[1]+f[3]);
-        assertTrue("Android touch failed", shell("input touchscreen tap "+x+" "+y).isBlank());
-        awaitJs("view==='memories' && !!document.querySelector('[data-item-id=\""+memoryId+"\"]')"
-            + " && document.querySelector('[data-item-id=\""+memoryId+"\"]').innerText.includes('Un recuerdo de integración')");
-        awaitJs("!!document.querySelector('[data-item-id=\""+memoryId+"\"].search-hit')");
-        assertEquals("Opening a reference must not send again",0,backend.sentCount());
-        assertFalse("Opening a reference must not save a copy",backend.actions().contains("item-save"));
-        assertFalse("Opening a reference must not delete the original",backend.actions().contains("item-delete"));
-        shell("screencap -p /data/local/tmp/qa-chat-original-after.png");
-        System.out.println("GALAXY_CHAT_ORIGINAL_ANDROID visible_destination_pass=true");
+        runJs("const pick=()=>" + locate + ";window.__qaChatTap={events:[],stable:false};"
+            + "const evidence=window.__qaChatTap;let stableFrames=0,prior='';"
+            + "const toastNode=document.querySelector('#toast');if(toastNode)new MutationObserver(()=>{"
+            + "if(toastNode.classList.contains('show')&&toastNode.textContent==='Este recuerdo ya no está disponible.')evidence.unavailableToast=true;"
+            + "}).observe(toastNode,{attributes:true,childList:true,characterData:true,subtree:true});"
+            + "for(const type of ['pointerdown','pointerup','pointercancel','click','contextmenu'])"
+            + "document.addEventListener(type,e=>{if(evidence.events.length>=12)return;"
+            + "const action=e.target?.closest?.('[data-action]');"
+            + "evidence.events.push([type,e.isTrusted,!!action&&action===pick(),Math.round(e.clientX||0),Math.round(e.clientY||0)]);},true);"
+            + "const el=pick();el.scrollIntoView({block:'center',behavior:'instant'});"
+            + "let attempts=0;function frame(){const b=pick(),r=b?.getBoundingClientRect();"
+            + "const x=r?(r.left+r.right)/2:0,y=r?(r.top+r.bottom)/2:0;"
+            + "const key=b&&r.width>0&&r.height>0&&b.contains(document.elementFromPoint(x,y))?"
+            + "JSON.stringify([Math.round(x*10),Math.round(y*10),innerWidth,innerHeight]):'';"
+            + "stableFrames=key&&key===prior?stableFrames+1:0;prior=key;"
+            + "if(stableFrames>=2){evidence.stable=true;return;}if(++attempts<120)requestAnimationFrame(frame);}"
+            + "requestAnimationFrame(frame)");
+        try {
+            awaitJs("window.__qaChatTap?.stable===true");
+            CountDownLatch painted = new CountDownLatch(1);
+            scenario.onActivity(activity -> {
+                WebView web = activity.findViewById(R.id.webView);
+                web.postVisualStateCallback(1, new WebView.VisualStateCallback() {
+                    @Override public void onComplete(long requestId) { painted.countDown(); }
+                });
+            });
+            assertTrue("WebView did not acknowledge ready-to-draw state", painted.await(5, TimeUnit.SECONDS));
+            JSONObject target = new JSONObject(js("JSON.stringify((()=>{const e=" + locate
+                + ",r=e?.getBoundingClientRect(),x=r?(r.left+r.right)/2:0,y=r?(r.top+r.bottom)/2:0;"
+                + "return {x,y,w:innerWidth,hit:!!e&&e.contains(document.elementFromPoint(x,y))};})())"));
+            assertTrue("Chat target must still be unobscured", target.getBoolean("hit") && target.getDouble("w")>0);
+            scenario.onActivity(activity -> {
+                WebView web = activity.findViewById(R.id.webView);
+                int[] xy = new int[2];
+                web.getLocationOnScreen(xy);
+                frame.set(new int[]{xy[0],xy[1],web.getWidth(),web.getHeight()});
+            });
+            int[] f = frame.get();
+            assertNotNull("WebView bounds are required", f);
+            double scale = f[2] / target.getDouble("w");
+            int x = f[0] + (int)Math.round(target.getDouble("x") * scale);
+            int y = f[1] + (int)Math.round(target.getDouble("y") * scale);
+            assertTrue("Chat touch outside WebView", x >= f[0] && x < f[0]+f[2] && y >= f[1] && y < f[1]+f[3]);
+            System.out.println("GALAXY_CHAT_NATIVE_PREFLIGHT matching_id=true original_loaded=true ready_to_draw=true css=" + target + " screen_xy=" + x + "," + y);
+            assertTrue("Android touch failed", shell("input touchscreen tap "+x+" "+y).isBlank());
+            awaitCondition(() -> nativeDown.get()==1 && nativeUp.get()==1, 5_000);
+            awaitCondition(() -> "true".equals(js("window.__qaChatTap?.events.some(e=>e[0]==='click'&&e[1]&&e[2])")), 5_000);
+            awaitJs("view==='memories' && !!document.querySelector('[data-item-id=\""+memoryId+"\"]')"
+                + " && document.querySelector('[data-item-id=\""+memoryId+"\"]').innerText.includes('Un recuerdo de integración')");
+            awaitJs("!!document.querySelector('[data-item-id=\""+memoryId+"\"].search-hit')");
+            assertEquals("Opening a reference must not send again",0,backend.sentCount());
+            assertFalse("Opening a reference must not save a copy",backend.actions().contains("item-save"));
+            assertFalse("Opening a reference must not delete the original",backend.actions().contains("item-delete"));
+            System.out.println("GALAXY_CHAT_ORIGINAL_ANDROID visible_destination_pass=true");
+        } finally {
+            try {
+                System.out.println("GALAXY_CHAT_NATIVE_RESULT down=" + nativeDown.get() + " up=" + nativeUp.get()
+                    + " " + js("JSON.stringify({route:view,events:window.__qaChatTap?.events||[],unavailableToast:window.__qaChatTap?.unavailableToast===true})"));
+            } finally {
+                shell("screencap -p /data/local/tmp/qa-chat-original-after.png");
+            }
+        }
     }
 
     @Test public void homeToRecuerdos_singleAndroidTap_observedIndependently() throws Exception {
