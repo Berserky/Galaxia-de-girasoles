@@ -218,6 +218,86 @@ public class GalaxyDeviceClosureTest {
         }
     }
 
+    @Test public void homeToMap_singleAndroidTouchSeparatesInputAndRender() throws Exception {
+        assertEquals("This test requires the synthetic loopback backend", "http://127.0.0.1:18765", BuildConfig.EDGE_URL);
+        launch();
+        final String selector = ".nav-btn[data-view=map]";
+        final String locate = "document.querySelector(" + JSONObject.quote(selector) + ")";
+        awaitJs("view==='home' && !!document.querySelector('#welcomeTitle')"
+            + " && document.querySelectorAll('.nav-btn[data-view=map]').length===1");
+        assertTrue("Synthetic profile must have loaded",backend.actions().contains("mobile-state"));
+        AtomicReference<int[]> frame = new AtomicReference<>();
+        java.util.concurrent.atomic.AtomicInteger nativeDown = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger nativeUp = new java.util.concurrent.atomic.AtomicInteger();
+        scenario.onActivity(activity -> {
+            WebView web = activity.findViewById(R.id.webView);
+            web.setOnTouchListener((v, event) -> {
+                if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) nativeDown.incrementAndGet();
+                if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP) nativeUp.incrementAndGet();
+                return false;
+            });
+        });
+        runJs("const pick=()=>" + locate + ";window.__qaMapTap={events:[],stable:false};"
+            + "const evidence=window.__qaMapTap;let stableFrames=0,prior='';"
+            + "for(const type of ['pointerdown','pointerup','pointercancel','click','contextmenu'])"
+            + "document.addEventListener(type,e=>{if(evidence.events.length>=12)return;"
+            + "const action=e.target?.closest?.('.nav-btn[data-view=map]');"
+            + "evidence.events.push([type,e.isTrusted,!!action&&action===pick(),Math.round(e.clientX||0),Math.round(e.clientY||0)]);},true);"
+            + "const el=pick();el.scrollIntoView({block:'center',behavior:'instant'});"
+            + "let attempts=0;function frame(){const b=pick(),r=b?.getBoundingClientRect();"
+            + "const x=r?(r.left+r.right)/2:0,y=r?(r.top+r.bottom)/2:0;"
+            + "const key=b&&r.width>0&&r.height>0&&b.contains(document.elementFromPoint(x,y))?"
+            + "JSON.stringify([Math.round(x*10),Math.round(y*10),innerWidth,innerHeight]):'';"
+            + "stableFrames=key&&key===prior?stableFrames+1:0;prior=key;"
+            + "if(stableFrames>=2){evidence.stable=true;return;}if(++attempts<120)requestAnimationFrame(frame);}"
+            + "requestAnimationFrame(frame)");
+        try {
+            awaitJs("window.__qaMapTap?.stable===true");
+            CountDownLatch painted = new CountDownLatch(1);
+            scenario.onActivity(activity -> {
+                WebView web = activity.findViewById(R.id.webView);
+                web.postVisualStateCallback(1, new WebView.VisualStateCallback() {
+                    @Override public void onComplete(long requestId) { painted.countDown(); }
+                });
+            });
+            assertTrue("WebView did not acknowledge ready-to-draw state", painted.await(5, TimeUnit.SECONDS));
+            JSONObject target = new JSONObject(js("JSON.stringify((()=>{const e=" + locate
+                + ",r=e?.getBoundingClientRect(),x=r?(r.left+r.right)/2:0,y=r?(r.top+r.bottom)/2:0;"
+                + "return {x,y,w:innerWidth,hit:!!e&&e.contains(document.elementFromPoint(x,y))};})())"));
+            assertTrue("Map target must still be unobscured", target.getBoolean("hit") && target.getDouble("w")>0);
+            scenario.onActivity(activity -> {
+                WebView web = activity.findViewById(R.id.webView);
+                int[] xy = new int[2];
+                web.getLocationOnScreen(xy);
+                frame.set(new int[]{xy[0],xy[1],web.getWidth(),web.getHeight()});
+            });
+            int[] f = frame.get();
+            assertNotNull("WebView bounds are required", f);
+            double scale = f[2] / target.getDouble("w");
+            int x = f[0] + (int)Math.round(target.getDouble("x") * scale);
+            int y = f[1] + (int)Math.round(target.getDouble("y") * scale);
+            assertTrue("Map touch outside WebView", x >= f[0] && x < f[0]+f[2] && y >= f[1] && y < f[1]+f[3]);
+            System.out.println("GALAXY_MAP_PREFLIGHT css=" + target + " screen_xy=" + x + "," + y);
+            assertTrue("Android touch failed", shell("input touchscreen tap "+x+" "+y).isBlank());
+            awaitCondition(() -> nativeDown.get()==1 && nativeUp.get()==1, 5_000);
+            awaitCondition(() -> "true".equals(js("window.__qaMapTap?.events.some(e=>e[0]==='click'&&e[1]&&e[2])")), 5_000);
+            awaitJs("view==='map' && document.querySelector('.nav-btn[data-view=map]')?.getAttribute('aria-current')==='page'"
+                + " && (()=>{const r=document.querySelector('#journeyMapWrap')?.getBoundingClientRect();"
+                + "return !!r&&r.width>0&&r.height>0&&r.bottom>0&&r.top<innerHeight;})()");
+            assertEquals("Exactly one Android press",1,nativeDown.get());
+            assertEquals("Exactly one Android release",1,nativeUp.get());
+            assertEquals("Opening Map must not send Chat messages",0,backend.sentCount());
+            System.out.println("GALAXY_MAP_ANDROID visible_destination_pass=true");
+        } finally {
+            try {
+                System.out.println("GALAXY_MAP_NATIVE_RESULT down=" + nativeDown.get() + " up=" + nativeUp.get()
+                    + " " + js("JSON.stringify({route:view,events:window.__qaMapTap?.events||[],active:document.querySelector('.nav-btn[data-view=map]')?.getAttribute('aria-current'),mapVisible:!!document.querySelector('#journeyMapWrap')?.getClientRects().length})"));
+            } finally {
+                shell("screencap -p /data/local/tmp/qa-map-after.png");
+            }
+        }
+    }
+
     @Test public void homeToRecuerdos_singleAndroidTap_observedIndependently() throws Exception {
         assertEquals("This test requires the synthetic loopback backend", "http://127.0.0.1:18765", BuildConfig.EDGE_URL);
         launch();
