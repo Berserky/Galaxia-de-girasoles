@@ -400,6 +400,78 @@ public class GalaxyDeviceClosureTest {
             elapsed >= 0 && elapsed <= 5_000);
     }
 
+    // Only the tab steps of the existing closure scenario use this probe: no retry or synthetic DOM click.
+    private void tapNavigationOnce(String selector) throws Exception {
+        final String locate = "document.querySelector(" + JSONObject.quote(selector) + ")";
+        awaitJs("document.querySelectorAll(" + JSONObject.quote(selector) + ").length===1");
+        AtomicReference<int[]> frame = new AtomicReference<>();
+        java.util.concurrent.atomic.AtomicInteger nativeDown = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger nativeUp = new java.util.concurrent.atomic.AtomicInteger();
+        scenario.onActivity(activity -> {
+            WebView web = activity.findViewById(R.id.webView);
+            web.setOnTouchListener((v, event) -> {
+                if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) nativeDown.incrementAndGet();
+                if (event.getActionMasked() == android.view.MotionEvent.ACTION_UP) nativeUp.incrementAndGet();
+                return false;
+            });
+        });
+        runJs("const pick=()=>" + locate + ";window.__qaTabTap={events:[],stable:false};"
+            + "const evidence=window.__qaTabTap;evidence.abort=new AbortController();let stableFrames=0,prior='';"
+            + "for(const type of ['pointerdown','pointerup','pointercancel','click','contextmenu'])"
+            + "document.addEventListener(type,e=>{if(evidence.events.length>=12)return;"
+            + "const action=e.target?.closest?.(" + JSONObject.quote(selector) + ");"
+            + "evidence.events.push([type,e.isTrusted,!!action&&action===pick(),Math.round(e.clientX||0),Math.round(e.clientY||0)]);},{capture:true,signal:evidence.abort.signal});"
+            + "let attempts=0;function frame(){const b=pick(),r=b?.getBoundingClientRect();"
+            + "const x=r?(r.left+r.right)/2:0,y=r?(r.top+r.bottom)/2:0;"
+            + "const key=b&&r.width>0&&r.height>0&&b.contains(document.elementFromPoint(x,y))?"
+            + "JSON.stringify([Math.round(x*10),Math.round(y*10),innerWidth,innerHeight]):'';"
+            + "stableFrames=key&&key===prior?stableFrames+1:0;prior=key;"
+            + "if(stableFrames>=2){evidence.stable=true;return;}if(++attempts<120)requestAnimationFrame(frame);}"
+            + "requestAnimationFrame(frame)");
+        try {
+            awaitJs("window.__qaTabTap?.stable===true");
+            CountDownLatch painted = new CountDownLatch(1);
+            scenario.onActivity(activity -> {
+                WebView web = activity.findViewById(R.id.webView);
+                web.postVisualStateCallback(1, new WebView.VisualStateCallback() {
+                    @Override public void onComplete(long requestId) { painted.countDown(); }
+                });
+            });
+            assertTrue("WebView did not acknowledge ready-to-draw state", painted.await(5, TimeUnit.SECONDS));
+            JSONObject target = new JSONObject(js("JSON.stringify((()=>{const e=" + locate
+                + ",r=e?.getBoundingClientRect(),x=r?(r.left+r.right)/2:0,y=r?(r.top+r.bottom)/2:0;"
+                + "return {x,y,w:innerWidth,hit:!!e&&e.contains(document.elementFromPoint(x,y))};})())"));
+            assertTrue("Navigation target must still be unobscured", target.getBoolean("hit") && target.getDouble("w")>0);
+            scenario.onActivity(activity -> {
+                WebView web = activity.findViewById(R.id.webView);
+                int[] xy = new int[2];
+                web.getLocationOnScreen(xy);
+                frame.set(new int[]{xy[0],xy[1],web.getWidth(),web.getHeight()});
+            });
+            int[] f = frame.get();
+            assertNotNull("WebView bounds are required", f);
+            double scale = f[2] / target.getDouble("w");
+            int x = f[0] + (int)Math.round(target.getDouble("x") * scale);
+            int y = f[1] + (int)Math.round(target.getDouble("y") * scale);
+            assertTrue("Navigation touch outside WebView", x >= f[0] && x < f[0]+f[2] && y >= f[1] && y < f[1]+f[3]);
+            System.out.println("GALAXY_NAV_TOUCH_PREFLIGHT selector=" + selector + " css=" + target + " screen_xy=" + x + "," + y);
+            assertTrue("Android touch failed", shell("input touchscreen tap "+x+" "+y).isBlank());
+            awaitCondition(() -> nativeDown.get()==1 && nativeUp.get()==1, 5_000);
+            awaitCondition(() -> "true".equals(js("window.__qaTabTap?.events.some(e=>e[0]==='click'&&e[1]&&e[2])")), 5_000);
+            assertEquals("Exactly one Android press",1,nativeDown.get());
+            assertEquals("Exactly one Android release",1,nativeUp.get());
+        } finally {
+            try {
+                System.out.println("GALAXY_NAV_TOUCH_RESULT selector=" + selector
+                    + " down=" + nativeDown.get() + " up=" + nativeUp.get()
+                    + " " + js("JSON.stringify({route:view,events:window.__qaTabTap?.events||[]})"));
+            } finally {
+                scenario.onActivity(activity -> ((WebView) activity.findViewById(R.id.webView)).setOnTouchListener(null));
+                runJs("window.__qaTabTap?.abort?.abort()");
+            }
+        }
+    }
+
     @Test public void startNavigationModalKeyboardForegroundAndRotation_areReal() throws Exception {
         launch();
         awaitJs("document.body.innerText.includes('NUESTRO UNIVERSO')");
@@ -410,13 +482,16 @@ public class GalaxyDeviceClosureTest {
             {"ai", ".ai-hub-hero"}, {"memories", ".memories-v5-discover"}, {"more", ".v5-more-hub"}
         }) {
             String tab = ".nav-btn[data-view=\"" + route[0] + "\"]";
-            tapWebElement(tab);
+            System.out.println("GALAXY_NAV_STAGE tab=" + route[0]);
+            tapNavigationOnce(tab);
             // A highlighted button alone does not prove the destination rendered.
             awaitJs("document.querySelector(" + JSONObject.quote(tab)
                 + ")?.getAttribute('aria-current')==='page' && !!document.querySelector("
                 + JSONObject.quote(route[1]) + ")?.getClientRects().length");
+            System.out.println("GALAXY_NAV_RENDER_OK route=" + route[0]);
         }
 
+        System.out.println("GALAXY_NAV_STAGE chat");
         runJs("document.querySelector('#chatFab')?.click()");
         awaitJs("!!document.querySelector('.chat-shell')");
         runJs("document.querySelector('[data-action=\"chat-more-open\"]')?.click()");
@@ -430,6 +505,7 @@ public class GalaxyDeviceClosureTest {
         runJs("document.querySelector('[data-action=\"modal-close\"]')?.click()");
         awaitJs("document.querySelector('#modal')?.open===false");
 
+        System.out.println("GALAXY_NAV_STAGE keyboard");
         tapWebElement("#chatForm textarea");
         awaitJs("document.activeElement===document.querySelector('#chatForm textarea')");
         assertEquals("TEXTAREA", js("document.activeElement?.tagName||''"));
@@ -437,16 +513,19 @@ public class GalaxyDeviceClosureTest {
         // injection still traverses Android's real focused-input path into WebView.
         typeAndroidWebInput("QA_keyboard");
 
+        System.out.println("GALAXY_NAV_STAGE resume");
         scenario.moveToState(Lifecycle.State.CREATED);
         scenario.moveToState(Lifecycle.State.RESUMED);
         awaitJs("!!document.querySelector('.chat-shell')");
 
+        System.out.println("GALAXY_NAV_STAGE rotation");
         scenario.onActivity(a -> a.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE));
         awaitCondition(() -> orientation() == Configuration.ORIENTATION_LANDSCAPE, UI_TIMEOUT_MS);
         awaitJs("!!document.querySelector('.chat-shell')");
         scenario.onActivity(a -> a.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT));
         awaitCondition(() -> orientation() == Configuration.ORIENTATION_PORTRAIT, UI_TIMEOUT_MS);
         awaitJs("!!document.querySelector('#chatForm textarea')");
+        System.out.println("GALAXY_NAV_SEQUENCE_OK");
     }
 
     /**

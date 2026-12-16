@@ -1,0 +1,102 @@
+name: Android P8 navigation and lifecycle sequence
+on:
+  push:
+    branches: ['puck/galaxia-p8-native-sequence-20261216']
+    paths: ['.github/workflows/puck-galaxia-p8-native-sequence.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      QA_EDGE_URL: http://127.0.0.1:18765
+      QA_SUPABASE_PUBLISHABLE_KEY: qa_phase11
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Packaged assets preflight before Android
+        run: |
+          node scripts/qa-android-mobile.mjs
+          npm install --prefix "$RUNNER_TEMP/galaxia-browser-qa" --no-audit --no-fund --ignore-scripts --save-exact playwright@1.65.2
+          GALAXIA_PLAYWRIGHT_MODULE="$RUNNER_TEMP/galaxia-browser-qa/node_modules/playwright" node scripts/qa-mobile-navigation-browser.mjs
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.4.1'
+      - name: Prepare Android SDK
+        run: |
+          SDK_ROOT=/usr/local/lib/android/sdk
+          SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -type f -name sdkmanager | head -1)
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          # Preserve strict SDK gate, retry truncated emulator ZIP downloads.
+          sdk_ok=0
+          for attempt in 1 2 3; do
+            if "$SDKMANAGER" "platforms;android-35" "platforms;android-36" "build-tools;36.0.0" "platform-tools" "emulator"; then
+              sdk_ok=1
+              break
+            fi
+            echo "::warning::Android SDK package download failed (attempt $attempt/3)"
+            sleep $((attempt * 10))
+          done
+          test "$sdk_ok" -eq 1
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - run: cp musica.mp3 android/app/src/main/assets/musica.mp3
+      - run: gradle -p android --no-daemon assembleDebug assembleDebugAndroidTest -PQA_EDGE_URL="$QA_EDGE_URL" -PQA_SUPABASE_PUBLISHABLE_KEY="$QA_SUPABASE_PUBLISHABLE_KEY"
+      - name: Prepare exact-one navigation test
+        run: |
+          cat > "$RUNNER_TEMP/p8-navigation.sh" <<'BASH'
+          set -euo pipefail
+          out="$RUNNER_TEMP/p8-navigation-evidence"
+          mkdir -p "$out"
+          status=0
+          gradle -p android --no-daemon connectedDebugAndroidTest \
+            -PQA_EDGE_URL="$QA_EDGE_URL" \
+            -PQA_SUPABASE_PUBLISHABLE_KEY="$QA_SUPABASE_PUBLISHABLE_KEY" \
+            '-Pandroid.testInstrumentationRunnerArguments.class=com.nuestragalaxia.companion.GalaxyDeviceClosureTest#startNavigationModalKeyboardForegroundAndRotation_areReal' || status=$?
+          adb devices -l > "$out/device-status.txt" || true
+          adb logcat -d -s TestRunner System.out | grep -E 'startNavigationModalKeyboardForegroundAndRotation_areReal|GALAXY_|AssertionError' > "$out/instrumentation.log" || true
+          if (( status != 0 )); then
+            adb exec-out screencap -p > "$out/after-failure.png" || rm -f "$out/after-failure.png"
+            cat "$out/device-status.txt" "$out/instrumentation.log"
+            exit "$status"
+          fi
+          grep -F "GALAXY_NAV_SEQUENCE_OK" "$out/instrumentation.log"
+          python3 -c 'from pathlib import Path; from xml.etree import ElementTree as E; cases=[t for f in Path("android/app/build/outputs/androidTest-results/connected").rglob("TEST-*.xml") for t in E.parse(f).iter("testcase")]; assert len(cases)==1 and cases[0].get("name")=="startNavigationModalKeyboardForegroundAndRotation_areReal" and all(cases[0].find(x) is None for x in ("failure","error","skipped")); print("P8_NAVIGATION: exact original navigation and lifecycle scenario, 1 passed")'
+          BASH
+          bash -n "$RUNNER_TEMP/p8-navigation.sh"
+      - name: Fresh API 35 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: default
+          profile: pixel_6
+          disable-animations: true
+          force-avd-creation: true
+          pre-emulator-launch-script: bash scripts/p8-configure-native-avd.sh
+          emulator-options: -no-window -gpu swiftshader -feature -Vulkan -memory 4096 -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: bash "$RUNNER_TEMP/p8-navigation.sh"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: p8-native-sequence-fixture-only
+          path: |
+            android/app/build/outputs/androidTest-results/connected/**/TEST-*.xml
+            ${{ runner.temp }}/p8-navigation-evidence/
+          retention-days: 7
