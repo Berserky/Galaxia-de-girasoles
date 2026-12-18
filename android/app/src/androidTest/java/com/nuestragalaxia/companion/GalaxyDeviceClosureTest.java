@@ -383,6 +383,38 @@ public class GalaxyDeviceClosureTest {
         // Persist outside the app so Gradle test cleanup cannot remove the fixture screenshot.
         shell("screencap -p /data/local/tmp/qa-recuerdos-after.png");
         boolean discoverVisible = qaVisibleHeading("memories", "Nuestros recuerdos");
+        // Diagnostic only: preserve the original five-second native heading assertion.
+        if (!discoverVisible) {
+            try {
+                android.app.UiAutomation ax = instrumentation.getUiAutomation();
+                CountDownLatch painted = new CountDownLatch(1);
+                scenario.onActivity(activity -> {
+                    WebView web = activity.findViewById(R.id.webView);
+                    System.out.println("GALAXY_AX_VIEW focused=" + web.hasFocus()
+                        + " windowFocused=" + web.hasWindowFocus() + " shown=" + web.isShown());
+                    web.postVisualStateCallback(2, new WebView.VisualStateCallback() {
+                        @Override public void onComplete(long requestId) { painted.countDown(); }
+                    });
+                });
+                System.out.println("GALAXY_AX_VISUAL_ACK " + painted.await(1, TimeUnit.SECONDS));
+                for (int delay : new int[]{0,250,750}) {
+                    if (delay > 0) SystemClock.sleep(delay);
+                    android.view.accessibility.AccessibilityNodeInfo root = ax.getRootInActiveWindow();
+                    android.accessibilityservice.AccessibilityServiceInfo si = ax.getServiceInfo();
+                    System.out.println("GALAXY_AX_SAMPLE t=" + (SystemClock.elapsedRealtime()-started)
+                        + " root=" + (root==null?"none":root.getClassName()+":"+root.getWindowId())
+                        + " windowCount=" + ax.getWindows().size()
+                        + " flags=" + (si==null?-1:si.flags));
+                    qaVisibleHeading("memories-diagnostic-" + delay, "Nuestros recuerdos");
+                }
+                System.out.println("GALAXY_AX_DOM " + js("JSON.stringify((()=>{"
+                    + "const e=[...document.querySelectorAll('h1,h2,h3')].find(x=>x.textContent.trim()==='Nuestros recuerdos');"
+                    + "const r=e?.getBoundingClientRect();return {route:view,exists:!!e,tag:e?.tagName,"
+                    + "visibility:document.visibilityState,y:r?.top,h:r?.height,vh:innerHeight};})())"));
+            } catch (Exception | AssertionError e) {
+                System.out.println("GALAXY_AX_DIAGNOSTIC_ERROR " + e.getClass().getSimpleName());
+            }
+        }
         long elapsed = readyAt.get();
         String outcome = "heading=" + discoverVisible
             + " callback=" + scriptResult.get() + " first_callback_ms=" + firstCallback.get()
