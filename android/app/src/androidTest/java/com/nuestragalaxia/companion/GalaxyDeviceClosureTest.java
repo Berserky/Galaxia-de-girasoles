@@ -356,6 +356,8 @@ public class GalaxyDeviceClosureTest {
         assertTrue("Android shell tap reported an error: " + tapOutput, tapOutput.isBlank());
         // Schedule a separate post-touch JS probe immediately. Never depend on it to obtain the screenshot.
         // A true result means the route AND fixture exist; it does not prove that either is on screen.
+        CountDownLatch paintedAfterFixture = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicLong paintedAt = new java.util.concurrent.atomic.AtomicLong(-1);
         AtomicReference<String> scriptResult = new AtomicReference<>();
         java.util.concurrent.atomic.AtomicLong firstCallback = new java.util.concurrent.atomic.AtomicLong(-1);
         java.util.concurrent.atomic.AtomicLong readyAt = new java.util.concurrent.atomic.AtomicLong(-1);
@@ -371,18 +373,41 @@ public class GalaxyDeviceClosureTest {
                             long now = SystemClock.elapsedRealtime() - started;
                             firstCallback.compareAndSet(-1, now);
                             scriptResult.set(value);
-                            if (value != null && value.startsWith("[true,")) readyAt.set(now);
-                            else if (now < 4_900) web.postDelayed(this, 100);
+                            if (value != null && value.startsWith("[true,")) {
+                                readyAt.set(now);
+                                web.postVisualStateCallback(3, new WebView.VisualStateCallback() {
+                                    @Override public void onComplete(long requestId) {
+                                        paintedAt.set(SystemClock.elapsedRealtime() - started);
+                                        paintedAfterFixture.countDown();
+                                    }
+                                });
+                            } else if (now < 4_900) web.postDelayed(this, 100);
                         });
                 }
             });
         });
-        long remaining = 5_000 - (SystemClock.elapsedRealtime() - started);
-        if (remaining > 0) SystemClock.sleep(remaining);
+        final long deadline = started + 5_000;
+        long remaining = Math.max(0, deadline - SystemClock.elapsedRealtime());
+        boolean visualAck = paintedAfterFixture.await(remaining, TimeUnit.MILLISECONDS);
+        boolean discoverVisible = false;
+        long headingAt = -1;
+        int samples = 0;
+        while (visualAck && SystemClock.elapsedRealtime() < deadline) {
+            boolean visible = qaVisibleHeading("memories-" + (++samples), "Nuestros recuerdos");
+            long observed = SystemClock.elapsedRealtime();
+            if (visible && observed <= deadline) {
+                discoverVisible = true;
+                headingAt = observed - started;
+                break;
+            }
+            long budget = deadline - observed;
+            if (budget > 0) SystemClock.sleep(Math.min(100, budget));
+        }
+        System.out.println("GALAXY_AX_WITHIN_BUDGET painted_ms=" + paintedAt.get()
+            + " heading_ms=" + headingAt + " samples=" + samples);
 
-        // Persist outside the app so Gradle test cleanup cannot remove the fixture screenshot.
+        // Capture evidence after the native gate; screenshot I/O cannot consume its budget.
         shell("screencap -p /data/local/tmp/qa-recuerdos-after.png");
-        boolean discoverVisible = qaVisibleHeading("memories", "Nuestros recuerdos");
         // Diagnostic only: preserve the original five-second native heading assertion.
         if (!discoverVisible) {
             try {
