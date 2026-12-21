@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 final class QaHttpServer implements Closeable {
     static final int PORT = 18765;
+    static final String QA_ORIGINAL_MEMORY_ID = "10000000-0000-4000-8000-000000000001";
     enum NetworkMode { NORMAL, SLOW, FAIL_503, TIMEOUT }
 
     private final ExecutorService pool = Executors.newCachedThreadPool();
@@ -47,6 +48,7 @@ final class QaHttpServer implements Closeable {
     private volatile EtaScenario etaScenario = EtaScenario.DEFAULT;
     // Test-only opt-in; real application backend remains unchanged.
     private volatile boolean qaPlaceDestinationFixture;
+    private volatile boolean qaOriginalMemoryReference;
     private volatile boolean running;
     private ServerSocket server;
 
@@ -65,11 +67,12 @@ final class QaHttpServer implements Closeable {
         });
     }
 
-    void reset() { etaScenario = EtaScenario.DEFAULT; qaPlaceDestinationFixture = false; networkMode = NetworkMode.NORMAL; actions.clear(); sentMessages.clear(); locationRequests.clear(); sequence.set(200); }
+    void reset() { etaScenario = EtaScenario.DEFAULT; qaPlaceDestinationFixture = false; qaOriginalMemoryReference = false; networkMode = NetworkMode.NORMAL; actions.clear(); sentMessages.clear(); locationRequests.clear(); sequence.set(200); }
     List<JSONObject> locationRequests() { return Collections.unmodifiableList(new ArrayList<>(locationRequests)); }
     void setNetworkMode(NetworkMode mode) { networkMode = mode == null ? NetworkMode.NORMAL : mode; }
     void setEtaScenario(EtaScenario scenario) { etaScenario = scenario==null?EtaScenario.DEFAULT:scenario; }
     void setQaPlaceDestinationFixture(boolean enabled) { qaPlaceDestinationFixture = enabled; }
+    void setQaOriginalMemoryReference(boolean enabled) { qaOriginalMemoryReference = enabled; }
 
     List<String> actions() { return Collections.unmodifiableList(new ArrayList<>(actions)); }
     long sentCount() { return sentMessages.size(); }
@@ -186,7 +189,7 @@ final class QaHttpServer implements Closeable {
     private JSONObject mobileState(String person) throws Exception {
         String day = LocalDate.now().toString();
         JSONArray items = new JSONArray()
-            .put(item("10000000-0000-4000-8000-000000000001", "memory", "Primer QA", "Un recuerdo de integración", "2026-10-01"))
+            .put(item(QA_ORIGINAL_MEMORY_ID, "memory", "Primer QA", "Un recuerdo de integración", "2026-10-01"))
             .put(item("10000000-0000-4000-8000-000000000002", "plan", "Plan QA", "Prueba de plan", "2026-10-12"))
             .put(item("10000000-0000-4000-8000-000000000003", "event", "Evento QA", "Prueba de evento", "2026-10-20"))
             .put(new JSONObject().put("id", "10000000-0000-4000-8000-000000000004").put("kind", "capsule").put("author", "1")
@@ -349,7 +352,7 @@ final class QaHttpServer implements Closeable {
 
     private List<JSONObject> cardFixtures() throws Exception {
         List<JSONObject> cards = new ArrayList<>();
-        cards.add(baseCard("MEMORY", "memory", "41000000-0000-4000-8000-000000000001", "Recuerdo QA").put("body", "Card MEMORY").put("date", "2026-10-01"));
+        cards.add(baseCard("MEMORY", "memory", qaOriginalMemoryReference ? QA_ORIGINAL_MEMORY_ID : "41000000-0000-4000-8000-000000000001", "Recuerdo QA").put("body", "Card MEMORY").put("date", "2026-10-01"));
         cards.add(baseCard("PLAN", "plan", "41000000-0000-4000-8000-000000000002", "Plan QA").put("body", "Card PLAN").put("date", "2026-10-12"));
         cards.add(baseCard("GOAL", "goal", "41000000-0000-4000-8000-000000000003", "Objetivo QA").put("category", "Proyecto").put("progressPct", 35));
         cards.add(baseCard("PLACE", "place", "1", "Lugar QA").put("latitude", 4.7110).put("longitude", -74.0721).put("note", "Card PLACE"));
