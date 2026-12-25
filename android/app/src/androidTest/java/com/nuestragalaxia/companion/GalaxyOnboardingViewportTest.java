@@ -93,6 +93,138 @@ public class GalaxyOnboardingViewportTest {
             .put("landscape", landscape));
     }
 
+    /** Native system-font scale, not a simulated CSS or WebView textZoom test. */
+    @Test public void unpairedLargeFont_nativeScrollAndPairingValidation() throws Exception {
+        assertEquals("Synthetic loopback backend required", "http://127.0.0.1:18765", BuildConfig.EDGE_URL);
+        assertTrue("Isolated QA app required", context.getPackageName().endsWith(".largefontqa"));
+        final String previous = shell("settings get system font_scale").trim();
+        try {
+            new DeviceStore(context).clear();
+            shell("settings put system accelerometer_rotation 0");
+            shell("settings put system font_scale 1.3");
+            scenario = ActivityScenario.launch(MainActivity.class);
+            for (int orientation : new int[]{Configuration.ORIENTATION_PORTRAIT, Configuration.ORIENTATION_LANDSCAPE}) {
+                final boolean portrait = orientation == Configuration.ORIENTATION_PORTRAIT;
+                scenario.onActivity(a -> a.setRequestedOrientation(portrait
+                    ? ActivityInfo.SCREEN_ORIENTATION_PORTRAIT : ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE));
+                awaitOrientation(orientation);
+                long stop = SystemClock.elapsedRealtime() + WAIT_MS;
+                AtomicReference<Float> font = new AtomicReference<>(0f);
+                while (SystemClock.elapsedRealtime() < stop) {
+                    scenario.onActivity(a -> font.set(a.getResources().getConfiguration().fontScale));
+                    if (Math.abs(font.get() - 1.3f) < .01f) break;
+                    SystemClock.sleep(100);
+                }
+                assertTrue("Actual Android font scale: " + font.get(), Math.abs(font.get()-1.3f)<.01f);
+                awaitOnboarding();
+                JSONObject initial = layout();
+                assertTrue("Label and required input", initial.getBoolean("labelLinked") && initial.getBoolean("required"));
+                assertFalse("Unexpected horizontal overflow", initial.getBoolean("horizontalOverflow"));
+                // Reset scroll/focus without submitting or entering a code. Actual scrolling below uses native gestures.
+                js("(()=>{document.activeElement?.blur();window.scrollTo(0,0);return true})()");
+                scenario.onActivity(a -> {
+                    WebView w=a.findViewById(R.id.webView);
+                    android.view.inputmethod.InputMethodManager ime=(android.view.inputmethod.InputMethodManager)
+                        a.getSystemService(Context.INPUT_METHOD_SERVICE);
+                    if(ime!=null)ime.hideSoftInputFromWindow(w.getWindowToken(),0);
+                });
+                awaitOnboarding();
+                JSONObject geometry = pairingGeometry();
+                int swipes = 0;
+                while (!geometry.getBoolean("bothVisible") && swipes < 5) {
+                    int[] f = webFrame();
+                    int x=f[0]+f[2]/2, y1=f[1]+(int)(f[3]*.78), y2=f[1]+(int)(f[3]*.24);
+                    shell("input touchscreen swipe "+x+" "+y1+" "+x+" "+y2+" 420");
+                    SystemClock.sleep(500);
+                    geometry = pairingGeometry(); swipes++;
+                }
+                assertTrue("Pairing input and CTA must both be reachable: "+geometry,geometry.getBoolean("bothVisible"));
+                assertTrue("Target is too small",geometry.getDouble("buttonHeight")>=40d);
+                awaitPaintedScreenshot(portrait?"largefont-portrait":"largefont-landscape");
+                awaitPairingNativeAx(portrait?"portrait":"landscape");
+                // Empty required input: exact trusted CTA click must focus it and trigger HTML validation;
+                // no form submit or pair invocation can occur. No credential ever entered.
+                js("(()=>{window.__qaLargePairAbort?.abort();const abort=new AbortController();window.__qaLargePairAbort=abort;"
+                    +"window.__qaLargePair={clicks:[],invalid:0,submit:0};const opts={signal:abort.signal};"
+                    +"document.querySelector('#pairForm button').addEventListener('click',e=>window.__qaLargePair.clicks.push(e.isTrusted),opts);"
+                    +"document.querySelector('#pairCode').addEventListener('invalid',()=>window.__qaLargePair.invalid++,opts);"
+                    +"document.querySelector('#pairForm').addEventListener('submit',e=>{window.__qaLargePair.submit++;e.preventDefault();e.stopImmediatePropagation()},{...opts,capture:true});return true})()");
+                geometry = pairingGeometry();
+                assertTrue("Target shifted before touch",geometry.getBoolean("bothVisible"));
+                int[] f=webFrame();
+                double scale=f[2]/geometry.getDouble("width");
+                int x=f[0]+(int)Math.round(geometry.getDouble("x")*scale);
+                int y=f[1]+(int)Math.round(geometry.getDouble("y")*scale);
+                shell("input touchscreen tap "+x+" "+y);
+                long deadline=SystemClock.elapsedRealtime()+5000;
+                JSONObject after=new JSONObject();
+                do {
+                    after=new JSONObject(js("JSON.stringify({...window.__qaLargePair,focused:document.activeElement?.id,empty:document.querySelector('#pairCode').value===''} )"));
+                    if (after.getJSONArray("clicks").length()==1 && after.getInt("invalid")==1) break;
+                    SystemClock.sleep(100);
+                }while(SystemClock.elapsedRealtime()<deadline);
+                assertEquals("One trusted tap",1,after.getJSONArray("clicks").length());
+                assertTrue(after.getJSONArray("clicks").getBoolean(0));
+                assertEquals("Required validation",1,after.getInt("invalid"));
+                assertEquals("No form submission",0,after.getInt("submit"));
+                assertEquals("Input focus", "pairCode",after.getString("focused"));
+                assertTrue("No code entered",after.getBoolean("empty"));
+                js("(()=>{window.__qaLargePairAbort?.abort();return true})()");
+                System.out.println("GALAXY_LARGE_FONT_PAIRING="+new JSONObject().put("orientation",portrait?"portrait":"landscape")
+                    .put("fontScale",font.get()).put("swipes",swipes).put("geometry",geometry).put("validation",after));
+            }
+        } finally {
+            if(scenario!=null){scenario.close();scenario=null;}
+            if ("null".equals(previous)||previous.isEmpty()) shell("settings delete system font_scale");
+            else shell("settings put system font_scale "+previous);
+        }
+    }
+
+    private void awaitPairingNativeAx(String side) throws Exception {
+        long stop=SystemClock.elapsedRealtime()+5000;
+        boolean input=false,button=false,label=false;
+        do {
+            input=false;button=false;label=false;
+            android.view.accessibility.AccessibilityNodeInfo root=instrumentation.getUiAutomation().getRootInActiveWindow();
+            java.util.ArrayDeque<android.view.accessibility.AccessibilityNodeInfo> q=new java.util.ArrayDeque<>();
+            if(root!=null)q.add(root);
+            int count=0;
+            while(!q.isEmpty() && count++<200){
+                android.view.accessibility.AccessibilityNodeInfo n=q.removeFirst();
+                android.graphics.Rect b=new android.graphics.Rect();n.getBoundsInScreen(b);
+                String text=String.valueOf(n.getText()),desc=String.valueOf(n.getContentDescription());
+                boolean visible=n.isVisibleToUser()&&!b.isEmpty(),isApp=context.getPackageName().equals(String.valueOf(n.getPackageName()));
+                if(visible&&isApp){
+                    if("android.widget.EditText".equals(String.valueOf(n.getClassName())))input=true;
+                    if("Vincular este teléfono".equals(text)||"Vincular este teléfono".equals(desc))button=true;
+                    if("Código de vinculación".equals(text)||"Código de vinculación".equals(desc))label=true;
+                }
+                for(int i=0;i<n.getChildCount()&&q.size()+count<200;i++){
+                    android.view.accessibility.AccessibilityNodeInfo child=n.getChild(i);if(child!=null)q.addLast(child);
+                }
+            }
+            if(input&&button&&label)break;
+            SystemClock.sleep(150);
+        }while(SystemClock.elapsedRealtime()<stop);
+        System.out.println("GALAXY_LARGE_FONT_AX side="+side+" input="+input+" button="+button+" label="+label);
+        assertTrue("Native AX should expose visible input, label and CTA",input&&button&&label);
+    }
+
+    private int[] webFrame() {
+        AtomicReference<int[]> frame=new AtomicReference<>();
+        scenario.onActivity(a->{
+            WebView w=a.findViewById(R.id.webView);int[] xy=new int[2];w.getLocationOnScreen(xy);
+            frame.set(new int[]{xy[0],xy[1],w.getWidth(),w.getHeight()});
+        });
+        return frame.get();
+    }
+
+    private JSONObject pairingGeometry() throws Exception {
+        return new JSONObject(js("JSON.stringify((()=>{const b=document.querySelector('#pairForm button'),i=document.querySelector('#pairCode');"
+            +"const visible=e=>{const r=e.getBoundingClientRect();return r.width>0&&r.height>0&&r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&e.contains(document.elementFromPoint((r.left+r.right)/2,(r.top+r.bottom)/2))};"
+            +"const r=b.getBoundingClientRect();return {bothVisible:visible(b)&&visible(i),width:innerWidth,x:(r.left+r.right)/2,y:(r.top+r.bottom)/2,buttonHeight:r.height,scrollY}})())"));
+    }
+
     private void awaitOnboarding() throws Exception {
         long stop = SystemClock.elapsedRealtime() + WAIT_MS;
         while (SystemClock.elapsedRealtime() < stop) {
