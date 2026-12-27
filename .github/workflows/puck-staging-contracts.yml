@@ -1,0 +1,19 @@
+name: Puck staging contract guard (isolated)
+on:
+  push:
+    branches: [puck/galaxia-staging-contracts-20261227]
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - name: Offline staging guardrails and shared queue
+        run: node --test tests/staging-fetch-guard.test.mjs tests/staging-serialization.test.mjs tests/ng-phase4-strict-staging.test.mjs tests/post-audit-rc.test.mjs tests/ng-f4-fcm-live-gate.test.mjs

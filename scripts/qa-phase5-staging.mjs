@@ -30,7 +30,7 @@ let stagingUrl;
 try { stagingUrl=new URL(endpoint); }
 catch { console.error('BLOCKED: QA staging URL is invalid.'); process.exit(2); }
 if(stagingUrl.protocol!=='https:' ||
-    stagingUrl.hostname!==QA_REF+'.supabase.co' ||
+    stagingUrl.origin!=='https://'+QA_REF+'.supabase.co' ||
     stagingUrl.pathname!=='/functions/v1/android-companion' ||
     stagingUrl.username || stagingUrl.password || stagingUrl.search || stagingUrl.hash) {
   console.error('BLOCKED: staging must be the exact QA Supabase Edge endpoint.');
@@ -44,6 +44,7 @@ if(token0===token1) {
 async function api(token,body){
   const response=await fetch(endpoint,{
     method:'POST',
+    redirect:'error', // Never forward the short-lived device credentials to a redirect destination.
     headers:{'content-type':'application/json','apikey':apiKey,'x-device-token':token},
     body:JSON.stringify(body),
     signal:AbortSignal.timeout(20_000)

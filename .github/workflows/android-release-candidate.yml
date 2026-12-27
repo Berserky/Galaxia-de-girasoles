@@ -279,6 +279,10 @@ jobs:
           retention-days: 30
           if-no-files-found: error
   staging_smoke:
+    concurrency:
+      group: galaxia-qa-remote-staging
+      cancel-in-progress: false
+      queue: max
     name: Candidate staging smoke
     needs: [build_candidate, upgrade_install_smoke]
     runs-on: ubuntu-latest

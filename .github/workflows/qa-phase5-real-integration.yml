@@ -93,6 +93,10 @@ jobs:
           retention-days: 14
 
   remote_staging_dual_user:
+    concurrency:
+      group: galaxia-qa-remote-staging
+      cancel-in-progress: false
+      queue: max
     name: Dual-user remote staging
     runs-on: ubuntu-latest
     timeout-minutes: 10
