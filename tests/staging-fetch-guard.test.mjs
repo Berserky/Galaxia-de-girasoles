@@ -28,3 +28,40 @@ test('transport redirect error blocks strict gate, no follow-up',()=>{
  assert.notEqual(r.status,0);assert.doesNotMatch(r.stdout,/^F4_QA_REMOTE_GATE=VERIFIED$/m);
  assert.match(r.stderr,/FIXTURE_REDIRECT_REJECTED/);
 });
+
+test('one send fails before the other settles: clean the successful own message and keep gate failed',()=>{
+ const r=run('partial',qa,strict);
+ assert.notEqual(r.status,0);
+ assert.match(r.stderr,/FIXTURE_SEND_FAILED/);
+ assert.match(r.stdout,/FIXTURE_CLEANED_0/);
+ assert.doesNotMatch(r.stdout,/FIXTURE_DELETE_ATTEMPT_1/);
+ assert.doesNotMatch(r.stdout,/^F4_QA_REMOTE_GATE=VERIFIED$/m);
+});
+for(const mode of ['response-lost','wrong-identity']){
+ test(mode+': recover only the matching own client id, never replay send or delete a decoy',()=>{
+  const r=run(mode,qa,strict);
+  assert.notEqual(r.status,0);
+  assert.match(r.stdout,/FIXTURE_CLEANED_BOTH/);
+  assert.equal((r.stdout.match(/FIXTURE_SENT_1/g)||[]).length,1);
+  assert.doesNotMatch(r.stdout,/^F4_QA_REMOTE_GATE=VERIFIED$/m);
+  assert.doesNotMatch(r.stderr,/Must never delete an unrelated/);
+ });
+}
+for(const mode of ['delete-http-failure','delete-false','delete-no-effect']){
+ test(mode+': no VERIFIED marker; other cleanup still completes',()=>{
+  const r=run(mode,qa,strict);
+  assert.notEqual(r.status,0);
+  assert.match(r.stdout,/FIXTURE_CLEANED_1/);
+  assert.doesNotMatch(r.stdout,/^F4_QA_REMOTE_GATE=VERIFIED$/m);
+  assert.doesNotMatch(r.stdout,/^VERIFIED: remote staging/m);
+ });
+}
+test('success receipt occurs only after two-profile exact-ID cleanup readback',()=>{
+ const r=run('success',qa,strict);
+ assert.equal(r.status,0,r.stderr);
+ for(const p of ['0','1'])for(const id of ['0','1']){
+  const marker='FIXTURE_READBACK_'+p+'_'+id;
+  assert.ok(r.stdout.includes(marker),r.stdout);
+  assert.ok(r.stdout.indexOf(marker)<r.stdout.indexOf('VERIFIED: remote staging'));
+ }
+});
