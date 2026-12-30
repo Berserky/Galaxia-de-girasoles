@@ -25,6 +25,10 @@ jobs:
         run: node --test tests/ng-phase4-strict-staging.test.mjs
 
   remote-qa-required:
+    concurrency:
+      group: galaxia-qa-remote-staging
+      cancel-in-progress: false
+      queue: max
     name: Required F4 remote QA dual-user E2E
     # Enable this when arranging the Fase 4 release-readiness review.
     # It MUST NOT be enabled while credentials are missing; when enabled
