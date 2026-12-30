@@ -3113,6 +3113,20 @@ public class GalaxyDeviceClosureTest {
             out.write(result.toString(2).getBytes(StandardCharsets.UTF_8));
         }
         System.out.println("PUCK_PAINT_DIAGNOSTIC="+result);
+        // Gradle may uninstall debug packages immediately after instrumentation.
+        // Move the exact sampled files to the temporary AVD's Download directory
+        // while the target package still exists, using the shell's own redirection.
+        for(String file:new String[]{"receipt.json","first.png","last.png"}) {
+            java.io.File source=new java.io.File(dir,file);
+            if(!source.isFile())continue;
+            String target="/sdcard/Download/puck-paint-"+file;
+            String transferred=shell("sh -c 'run-as "+context.getPackageName()
+                +" cat files/puck-paint-diagnostic/"+file+" > "+target
+                +" && wc -c < "+target+"'");
+            if(!transferred.trim().equals(String.valueOf(source.length())))
+                System.out.println("PUCK_PAINT_TRANSFER_FAILED="+file);
+        }
+
     }
 
     // WCAG contrast of computed RGB colors, calculated on Android's Java side
