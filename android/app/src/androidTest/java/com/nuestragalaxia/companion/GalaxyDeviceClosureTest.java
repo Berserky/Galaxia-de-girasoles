@@ -2984,7 +2984,9 @@ public class GalaxyDeviceClosureTest {
             + "const marker=document.getElementById('v5-qa-paint-marker');"
             + "if(!marker)return null;const rect=marker.getBoundingClientRect();"
             + "return {left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom,"
-            + "scale:devicePixelRatio*(window.visualViewport?.scale||1)};})())",20));
+            + "scale:devicePixelRatio*(window.visualViewport?.scale||1),dpr:devicePixelRatio,"
+            + "offsetLeft:window.visualViewport?.offsetLeft||0,offsetTop:window.visualViewport?.offsetTop||0,"
+            + "innerWidth,innerHeight,scrollX,scrollY};})())",20));
         int[] origin = new int[2];
         scenario.onActivity(activity -> activity.findViewById(R.id.webView).getLocationOnScreen(origin));
         double scale = geometry.getDouble("scale");
@@ -2994,6 +2996,12 @@ public class GalaxyDeviceClosureTest {
         int bottom = origin[1] + (int) Math.floor(geometry.getDouble("bottom") * scale);
         long deadline=SystemClock.elapsedRealtime()+15_000;
         int consecutive=0;
+        final boolean observe = "p5-moments-premeasure-320".equals(theme)
+            && "true".equals(InstrumentationRegistry.getArguments().getString("puckPaintDiagnostic"));
+        android.graphics.Bitmap first=null,last=null;
+        final JSONArray samples=new JSONArray();
+        boolean passed=false;
+        try {
         while (SystemClock.elapsedRealtime()<deadline) {
             android.graphics.Bitmap shot=null;
             try {
@@ -3013,9 +3021,21 @@ public class GalaxyDeviceClosureTest {
                         }
                     }
                 }
+                if(observe) {
+                    samples.put(new JSONObject().put("elapsedMs",SystemClock.elapsedRealtime()-(deadline-15_000))
+                        .put("matched",matched).put("hasBitmap",shot!=null)
+                        .put("width",shot==null?0:shot.getWidth()).put("height",shot==null?0:shot.getHeight()));
+                    if(shot!=null) {
+                        if(first==null)first=shot;
+                        if(last!=null && last!=first)last.recycle();
+                        last=shot;
+                        shot=null; // retain the exact sampled frame, not a later screencap
+                    }
+                }
                 if(matched>=20){
                     consecutive++;
                     if(consecutive>=2){
+                        passed=true;
                         System.out.println("V5_P1_ANDROID_VISIBLE_FRAME="+theme+":true");
                         return;
                     }
@@ -3029,6 +3049,70 @@ public class GalaxyDeviceClosureTest {
         }
         throw new AssertionError("V5 P1 screenshot rejected: real Android display has no QA home paint marker for "
             +theme+";screenBounds:["+left+","+top+","+right+","+bottom+"]");
+        } finally {
+            // Runs before the caller's density reset/marker removal. Diagnostic I/O
+            // is outside the original sampling budget and cannot turn failure into PASS.
+            if(observe) {
+                try {
+                    writePuckPaintDiagnostic(theme,geometry,origin,left,top,right,bottom,passed,samples,first,last);
+                } catch (Throwable t) {
+                    System.out.println("PUCK_PAINT_DIAGNOSTIC_ERROR="+t.getClass().getSimpleName());
+                } finally {
+                    if(last!=null && last!=first)last.recycle();
+                    if(first!=null)first.recycle();
+                }
+            }
+        }
+    }
+
+    private void writePuckPaintDiagnostic(String theme,JSONObject geometry,int[] origin,
+        int left,int top,int right,int bottom,boolean passed,JSONArray samples,
+        android.graphics.Bitmap first,android.graphics.Bitmap last) throws Exception {
+        java.io.File dir=new java.io.File(context.getFilesDir(),"puck-paint-diagnostic");
+        if(!dir.isDirectory()&&!dir.mkdirs())throw new java.io.IOException("diagnostic directory");
+        for (String phase:new String[]{"first","last"}) {
+            android.graphics.Bitmap bitmap=phase.equals("first")?first:last;
+            if(bitmap!=null) {
+                try(java.io.FileOutputStream out=new java.io.FileOutputStream(new java.io.File(dir,phase+".png"))) {
+                    if(!bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out))
+                        throw new java.io.IOException("diagnostic bitmap");
+                }
+            }
+        }
+        JSONObject nativeGeometry=new JSONObject();
+        try {
+            scenario.onActivity(activity -> {
+                WebView web=activity.findViewById(R.id.webView);
+                if(web==null)return;
+                int[] current=new int[2];web.getLocationOnScreen(current);
+                android.graphics.Rect visible=new android.graphics.Rect();
+                boolean hasVisible=web.getGlobalVisibleRect(visible);
+                try {
+                    nativeGeometry.put("originAfterSample",new JSONArray().put(current[0]).put(current[1]))
+                        .put("width",web.getWidth()).put("height",web.getHeight())
+                        .put("densityDpi",web.getResources().getDisplayMetrics().densityDpi)
+                        .put("visible",hasVisible).put("globalVisibleRect",visible.flattenToString())
+                        .put("attached",web.isAttachedToWindow()).put("shown",web.isShown());
+                } catch (Exception ignored) {}
+            });
+        } catch (Throwable ignored) {}
+        String domAfter="";
+        try {
+            domAfter=jsWithDeadline("JSON.stringify((()=>{const m=document.getElementById('v5-qa-paint-marker');"
+                +"if(!m)return {present:false};const r=m.getBoundingClientRect(),s=getComputedStyle(m);"
+                +"return {present:true,connected:m.isConnected,left:r.left,top:r.top,right:r.right,bottom:r.bottom,"
+                +"background:s.backgroundColor,visibility:s.visibility,display:s.display,opacity:s.opacity,"
+                +"dpr:devicePixelRatio,scale:visualViewport?.scale||1,offsetLeft:visualViewport?.offsetLeft||0,"
+                +"offsetTop:visualViewport?.offsetTop||0,innerWidth,innerHeight};})())",5);
+        } catch (Throwable ignored) {}
+        JSONObject result=new JSONObject().put("theme",theme).put("strictGatePassed",passed)
+            .put("geometryBefore",geometry).put("originBefore",new JSONArray().put(origin[0]).put(origin[1]))
+            .put("expectedBounds",new JSONArray().put(left).put(top).put(right).put(bottom))
+            .put("samples",samples).put("nativeAfter",nativeGeometry).put("domAfter",domAfter);
+        try(java.io.FileOutputStream out=new java.io.FileOutputStream(new java.io.File(dir,"receipt.json"))) {
+            out.write(result.toString(2).getBytes(StandardCharsets.UTF_8));
+        }
+        System.out.println("PUCK_PAINT_DIAGNOSTIC="+result);
     }
 
     // WCAG contrast of computed RGB colors, calculated on Android's Java side
