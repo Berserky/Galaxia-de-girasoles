@@ -1,4 +1,4 @@
-name: Puck isolated P5 paint diagnostic
+name: Puck isolated evidence transfer contract
 on:
   push:
     branches: [puck/galaxia-paint-diagnostic-20261230]
@@ -42,7 +42,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - run: cp musica.mp3 android/app/src/main/assets/musica.mp3
       - run: gradle -p android --no-daemon testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest -PQA_APPLICATION_SUFFIX=.paintqa -PQA_EDGE_URL=http://127.0.0.1:18765 -PQA_SUPABASE_PUBLISHABLE_KEY=qa_phase11
-      - name: Single real 320px diagnostic (original gate)
+      - name: Single native evidence transfer fixture (no garden test)
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
@@ -53,11 +53,11 @@ jobs:
           force-avd-creation: true
           pre-emulator-launch-script: bash scripts/p8-configure-native-avd.sh
           emulator-options: -no-window -gpu swiftshader -feature -Vulkan -memory 4096 -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
-          script: bash scripts/puck-paint-diagnostic.sh
+          script: bash scripts/puck-transfer-contract.sh
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: puck-paint-diagnostic
+          name: puck-transfer-contract
           path: |
             qa-artifacts/puck-paint-diagnostic/**
             android/app/build/outputs/androidTest-results/connected/**
