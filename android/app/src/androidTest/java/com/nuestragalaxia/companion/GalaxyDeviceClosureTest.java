@@ -2988,24 +2988,44 @@ public class GalaxyDeviceClosureTest {
             + "offsetLeft:window.visualViewport?.offsetLeft||0,offsetTop:window.visualViewport?.offsetTop||0,"
             + "innerWidth,innerHeight,scrollX,scrollY};})())",20));
         int[] origin = new int[2];
-        scenario.onActivity(activity -> activity.findViewById(R.id.webView).getLocationOnScreen(origin));
+        final boolean observe = "p5-moments-premeasure-320".equals(theme)
+            && "true".equals(InstrumentationRegistry.getArguments().getString("puckPaintDiagnostic"));
+        final java.util.concurrent.atomic.AtomicLong visualRequested=new java.util.concurrent.atomic.AtomicLong(-1);
+        final java.util.concurrent.atomic.AtomicLong visualReady=new java.util.concurrent.atomic.AtomicLong(-1);
+        scenario.onActivity(activity -> {
+            WebView web=activity.findViewById(R.id.webView);
+            web.getLocationOnScreen(origin);
+            // Diagnostic only: no waits, invalidates, visibility changes, or gate replacement.
+            if(observe)web.post(() -> {
+                try {
+                    visualRequested.set(SystemClock.elapsedRealtime());
+                    web.postVisualStateCallback(1L,new WebView.VisualStateCallback() {
+                        @Override public void onComplete(long requestId) {
+                            visualReady.set(SystemClock.elapsedRealtime());
+                        }
+                    });
+                } catch(RuntimeException ignored) {}
+            });
+        });
         double scale = geometry.getDouble("scale");
         int left = origin[0] + (int) Math.ceil(geometry.getDouble("left") * scale);
         int top = origin[1] + (int) Math.ceil(geometry.getDouble("top") * scale);
         int right = origin[0] + (int) Math.floor(geometry.getDouble("right") * scale);
         int bottom = origin[1] + (int) Math.floor(geometry.getDouble("bottom") * scale);
-        long deadline=SystemClock.elapsedRealtime()+15_000;
+        long gateStart=SystemClock.elapsedRealtime();
+        long deadline=gateStart+15_000;
         int consecutive=0;
-        final boolean observe = "p5-moments-premeasure-320".equals(theme)
-            && "true".equals(InstrumentationRegistry.getArguments().getString("puckPaintDiagnostic"));
         android.graphics.Bitmap first=null,last=null;
         final JSONArray samples=new JSONArray();
         boolean passed=false;
         try {
         while (SystemClock.elapsedRealtime()<deadline) {
             android.graphics.Bitmap shot=null;
+            long captureStart=SystemClock.elapsedRealtime();
+            long captureEnd=-1;
             try {
                 shot=instrumentation.getUiAutomation().takeScreenshot();
+                captureEnd=SystemClock.elapsedRealtime();
                 int matched=0;
                 if(shot!=null){
                     int maxX=Math.min(shot.getWidth(),right);
@@ -3022,7 +3042,8 @@ public class GalaxyDeviceClosureTest {
                     }
                 }
                 if(observe) {
-                    samples.put(new JSONObject().put("elapsedMs",SystemClock.elapsedRealtime()-(deadline-15_000))
+                    samples.put(new JSONObject().put("captureStartMs",captureStart-gateStart)
+                        .put("captureEndMs",captureEnd-gateStart).put("elapsedMs",SystemClock.elapsedRealtime()-gateStart)
                         .put("matched",matched).put("hasBitmap",shot!=null)
                         .put("width",shot==null?0:shot.getWidth()).put("height",shot==null?0:shot.getHeight()));
                     if(shot!=null) {
@@ -3040,7 +3061,13 @@ public class GalaxyDeviceClosureTest {
                         return;
                     }
                 }else consecutive=0;
-            } catch(RuntimeException ignored) { consecutive=0; }
+            } catch(RuntimeException ignored) {
+                consecutive=0;
+                if(observe) samples.put(new JSONObject().put("captureStartMs",captureStart-gateStart)
+                    .put("captureEndMs",captureEnd<0?SystemClock.elapsedRealtime()-gateStart:captureEnd-gateStart)
+                    .put("elapsedMs",SystemClock.elapsedRealtime()-gateStart)
+                    .put("matched",0).put("hasBitmap",false).put("width",0).put("height",0).put("captureError",true));
+            }
             finally {if(shot!=null)shot.recycle();}
             // Native takeScreenshot is a full-frame GPU readback. Avoid
             // saturating a headless AVD with up to 75 reads in 15 seconds.
@@ -3054,7 +3081,7 @@ public class GalaxyDeviceClosureTest {
             // is outside the original sampling budget and cannot turn failure into PASS.
             if(observe) {
                 try {
-                    writePuckPaintDiagnostic(theme,geometry,origin,left,top,right,bottom,passed,samples,first,last);
+                    writePuckPaintDiagnostic(theme,geometry,origin,left,top,right,bottom,passed,samples,first,last,gateStart,SystemClock.elapsedRealtime(),visualRequested.get(),visualReady.get());
                 } catch (Throwable t) {
                     System.out.println("PUCK_PAINT_DIAGNOSTIC_ERROR="+t.getClass().getSimpleName());
                 } finally {
@@ -3067,7 +3094,7 @@ public class GalaxyDeviceClosureTest {
 
     private void writePuckPaintDiagnostic(String theme,JSONObject geometry,int[] origin,
         int left,int top,int right,int bottom,boolean passed,JSONArray samples,
-        android.graphics.Bitmap first,android.graphics.Bitmap last) throws Exception {
+        android.graphics.Bitmap first,android.graphics.Bitmap last,long gateStart,long gateEnd,long visualRequested,long visualReady) throws Exception {
         java.io.File dir=new java.io.File(context.getFilesDir(),"puck-paint-diagnostic");
         if(!dir.isDirectory()&&!dir.mkdirs())throw new java.io.IOException("diagnostic directory");
         for (String phase:new String[]{"first","last"}) {
@@ -3105,28 +3132,34 @@ public class GalaxyDeviceClosureTest {
                 +"dpr:devicePixelRatio,scale:visualViewport?.scale||1,offsetLeft:visualViewport?.offsetLeft||0,"
                 +"offsetTop:visualViewport?.offsetTop||0,innerWidth,innerHeight};})())",5);
         } catch (Throwable ignored) {}
+        String nonce=InstrumentationRegistry.getArguments().getString("puckTransferNonce");
+        if(nonce==null||!nonce.matches("[a-f0-9]{32}"))throw new java.io.IOException("missing nonce");
+        JSONObject files=new JSONObject();
+        for(String name:new String[]{"first.png","last.png"}) {
+            java.io.File f=new java.io.File(dir,name);
+            if(f.isFile())files.put(name,puckPaintSha(java.nio.file.Files.readAllBytes(f.toPath())));
+        }
         JSONObject result=new JSONObject().put("theme",theme).put("strictGatePassed",passed)
+            .put("nonce",nonce).put("fileSha256",files)
+            .put("gateElapsedMs",gateEnd-gateStart)
+            .put("visualRequestedMs",visualRequested<0?JSONObject.NULL:visualRequested-gateStart)
+            .put("visualReadyMs",visualReady<0?JSONObject.NULL:visualReady-gateStart)
             .put("geometryBefore",geometry).put("originBefore",new JSONArray().put(origin[0]).put(origin[1]))
             .put("expectedBounds",new JSONArray().put(left).put(top).put(right).put(bottom))
             .put("samples",samples).put("nativeAfter",nativeGeometry).put("domAfter",domAfter);
+        byte[] receipt=result.toString(2).getBytes(StandardCharsets.UTF_8);
         try(java.io.FileOutputStream out=new java.io.FileOutputStream(new java.io.File(dir,"receipt.json"))) {
-            out.write(result.toString(2).getBytes(StandardCharsets.UTF_8));
+            out.write(receipt);
         }
+        android.util.Log.i("PuckPaintProof","receiptSha="+puckPaintSha(receipt)+" nonce="+nonce);
         System.out.println("PUCK_PAINT_DIAGNOSTIC="+result);
-        // Gradle may uninstall debug packages immediately after instrumentation.
-        // Move the exact sampled files to the temporary AVD's Download directory
-        // while the target package still exists, using the shell's own redirection.
-        for(String file:new String[]{"receipt.json","first.png","last.png"}) {
-            java.io.File source=new java.io.File(dir,file);
-            if(!source.isFile())continue;
-            String target="/sdcard/Download/puck-paint-"+file;
-            String transferred=shell("sh -c 'run-as "+context.getPackageName()
-                +" cat files/puck-paint-diagnostic/"+file+" > "+target
-                +" && wc -c < "+target+"'");
-            if(!transferred.trim().equals(String.valueOf(source.length())))
-                System.out.println("PUCK_PAINT_TRANSFER_FAILED="+file);
-        }
+    }
 
+    private static String puckPaintSha(byte[] bytes) throws Exception {
+        StringBuilder s=new StringBuilder();
+        for(byte b:java.security.MessageDigest.getInstance("SHA-256").digest(bytes))
+            s.append(String.format(java.util.Locale.ROOT,"%02x",b&255));
+        return s.toString();
     }
 
     // WCAG contrast of computed RGB colors, calculated on Android's Java side
